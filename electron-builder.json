@@ -1,0 +1,50 @@
+{
+  "appId": "com.bgremove.app",
+  "productName": "BG Remover",
+  "asar": true,
+  "asarUnpack": [
+    "node_modules/onnxruntime-node/**/*"
+  ],
+  "compression": "maximum",
+  "electronLanguages": ["en-US"],
+  "npmRebuild": false,
+  "afterPack": "scripts/after-pack.mjs",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist-electron/**/*",
+    "out/**/*",
+    "package.json",
+    "node_modules/onnxruntime-node/**/*",
+    "!**/node_modules/**/test*/**",
+    "!**/node_modules/**/docs/**",
+    "!**/*.map"
+  ],
+  "extraResources": [
+    {
+      "from": "resources/models",
+      "to": "models"
+    },
+    {
+      "from": "resources/THIRD_PARTY_NOTICES.txt",
+      "to": "THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      "from": "resources/bin/${os}-${arch}",
+      "to": "bin/${os}-${arch}"
+    }
+  ],
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "deleteAppDataOnUninstall": false
+  },
+  "win": {
+    "target": ["nsis"]
+  },
+  "mac": {
+    "target": ["dmg"],
+    "category": "public.app-category.video"
+  }
+}

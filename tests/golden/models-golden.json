@@ -1,0 +1,29 @@
+{
+  "sam2": {
+    "iou": 0.9873,
+    "centerLogit": 7.278,
+    "cornerLogit": -12.9407,
+    "lowResShape": [
+      1,
+      1,
+      256,
+      256
+    ],
+    "highResShape": [
+      1,
+      1,
+      512,
+      512
+    ]
+  },
+  "birefnet": {
+    "outputShape": [
+      1,
+      1,
+      1024,
+      1024
+    ],
+    "centerLogit": -5.4398,
+    "cornerLogit": -9.4025
+  }
+}

@@ -1,0 +1,200 @@
+import { join } from "node:path";
+import { AppError } from "../../../shared/app-error";
+import { letterboxRect, sourceToModel } from "../../../shared/geometry";
+import type { BrushStroke, MaskBbox, MaskCandidate, PromptBox, PromptPoint } from "../../../shared/selection";
+import type { InferenceManager } from "../infer/manager";
+import type { ResourceMode, TensorData } from "../infer/types";
+import type { EmbeddingService, FrameEmbeddings } from "./embeddings";
+
+export interface DecodeResult {
+  candidates: MaskCandidate[];
+  bestIndex: number;
+  highResLogits: Float32Array;
+  objectScoreLogits: Float32Array;
+  objectPointer: Float32Array;
+  decodeMs: number;
+}
+
+function sigmoid(x: number): number {
+  return 1 / (1 + Math.exp(-x));
+}
+
+export function quantizeMaskLogits(logits: Float32Array, width: number, height: number): { mask: Uint8Array; bbox: MaskBbox } {
+  const mask = new Uint8Array(width * height);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      const prob = sigmoid(logits[idx] ?? -10);
+      const val = Math.max(0, Math.min(255, Math.round(prob * 255)));
+      mask[idx] = val;
+      if (val >= 128) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const bbox: MaskBbox =
+    maxX >= minX && maxY >= minY
+      ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+      : { x: 0, y: 0, width: 0, height: 0 };
+  return { mask, bbox };
+}
+
+export function applyBrushStrokes(
+  mask: Uint8Array,
+  maskWidth: number,
+  maskHeight: number,
+  strokes: BrushStroke[],
+  sourceWidth: number,
+  sourceHeight: number,
+  modelSize = 512,
+): void {
+  if (strokes.length === 0) return;
+  const box = letterboxRect(sourceWidth, sourceHeight, modelSize);
+  const scaleToMaskX = maskWidth / modelSize;
+  const scaleToMaskY = maskHeight / modelSize;
+  const radiusScale = (box.width / sourceWidth) * scaleToMaskX;
+
+  for (const stroke of strokes) {
+    const value = stroke.mode === "add" ? 255 : 0;
+    const r = Math.max(1, Math.round(stroke.radiusPx * radiusScale));
+    const r2 = r * r;
+    for (const pt of stroke.points) {
+      const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
+      const cx = Math.round(mp.x * scaleToMaskX);
+      const cy = Math.round(mp.y * scaleToMaskY);
+      const y0 = Math.max(0, cy - r);
+      const y1 = Math.min(maskHeight - 1, cy + r);
+      const x0 = Math.max(0, cx - r);
+      const x1 = Math.min(maskWidth - 1, cx + r);
+      for (let y = y0; y <= y1; y += 1) {
+        const dy = y - cy;
+        for (let x = x0; x <= x1; x += 1) {
+          const dx = x - cx;
+          if (dx * dx + dy * dy <= r2) {
+            mask[y * maskWidth + x] = value;
+          }
+        }
+      }
+    }
+  }
+}
+
+export function buildPromptTensors(
+  points: PromptPoint[],
+  box: PromptBox | null | undefined,
+  sourceWidth: number,
+  sourceHeight: number,
+  modelSize = 512,
+): { inputPoints: Float32Array; inputLabels: Int32Array; count: number } {
+  const coords: number[] = [];
+  const labels: number[] = [];
+  if (box) {
+    const tl = sourceToModel(Math.min(box.x1, box.x2), Math.min(box.y1, box.y2), sourceWidth, sourceHeight, modelSize);
+    const br = sourceToModel(Math.max(box.x1, box.x2), Math.max(box.y1, box.y2), sourceWidth, sourceHeight, modelSize);
+    coords.push(tl.x, tl.y, br.x, br.y);
+    labels.push(2, 3);
+  }
+  for (const pt of points) {
+    const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
+    coords.push(mp.x, mp.y);
+    labels.push(pt.label);
+  }
+  if (labels.length === 0) {
+    throw new AppError("E_VALIDATION", "at least one point or box is required", false);
+  }
+  return {
+    inputPoints: new Float32Array(coords),
+    inputLabels: new Int32Array(labels),
+    count: labels.length,
+  };
+}
+
+export class MaskDecoderService {
+  private hoverEpoch = 0;
+
+  constructor(
+    private manager: InferenceManager,
+    private embeddings: EmbeddingService,
+    private modelsRoot: string,
+    private resourceMode: ResourceMode = "balanced",
+  ) {}
+
+  async decodeFromEmbeddings(
+    emb: FrameEmbeddings,
+    options: {
+      points: PromptPoint[];
+      box?: PromptBox | null;
+      strokes?: BrushStroke[];
+      sourceWidth: number;
+      sourceHeight: number;
+      conditionedFeats?: TensorData;
+    },
+  ): Promise<DecodeResult> {
+    const t0 = performance.now();
+    const { inputPoints, inputLabels, count } = buildPromptTensors(
+      options.points,
+      options.box,
+      options.sourceWidth,
+      options.sourceHeight,
+      512,
+    );
+    const modelPath = join(this.modelsRoot, emb.modelId, "mask_decoder.onnx");
+    const out = await this.manager.run(
+      { modelPath, modelKey: `${emb.modelId}:mask_decoder`, resourceMode: this.resourceMode },
+      {
+        feats0: emb.feats0,
+        feats1: emb.feats1,
+        feats2_cond: options.conditionedFeats ?? emb.feats2,
+        input_points: { dtype: "float32", dims: [1, 1, count, 2], data: inputPoints },
+        input_labels: { dtype: "int32", dims: [1, 1, count], data: inputLabels },
+      },
+    );
+
+    const lowRes = out.low_res_mask!.data as Float32Array;
+    const highRes = out.high_res_mask!.data as Float32Array;
+    const score = Number((out.iou?.data as Float32Array | undefined)?.[0] ?? 0);
+    const { mask, bbox } = quantizeMaskLogits(lowRes, 256, 256);
+    if (options.strokes && options.strokes.length > 0) {
+      applyBrushStrokes(mask, 256, 256, options.strokes, options.sourceWidth, options.sourceHeight, 512);
+    }
+
+    return {
+      candidates: [{ mask, width: 256, height: 256, score, bbox }],
+      bestIndex: 0,
+      highResLogits: new Float32Array(highRes),
+      objectScoreLogits: new Float32Array((out.object_score_logits?.data as Float32Array | undefined) ?? [0]),
+      objectPointer: new Float32Array((out.object_pointer?.data as Float32Array | undefined) ?? []),
+      decodeMs: performance.now() - t0,
+    };
+  }
+
+  async decodeHover(options: {
+    clipId: string;
+    frame: number;
+    x: number;
+    y: number;
+    sourceWidth: number;
+    sourceHeight: number;
+    modelId?: string;
+  }): Promise<DecodeResult | null> {
+    const modelId = options.modelId ?? "sam2.1-tiny-video";
+    const emb = this.embeddings.cache.get(options.clipId, options.frame, modelId);
+    if (!emb) return null;
+    this.hoverEpoch += 1;
+    const epoch = this.hoverEpoch;
+    const result = await this.decodeFromEmbeddings(emb, {
+      points: [{ x: options.x, y: options.y, label: 1 }],
+      sourceWidth: options.sourceWidth,
+      sourceHeight: options.sourceHeight,
+    });
+    if (epoch !== this.hoverEpoch) return null;
+    return result;
+  }
+}
