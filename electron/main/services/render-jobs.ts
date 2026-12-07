@@ -13,7 +13,7 @@ import { getClip } from "./clip-repository";
 import { addOutput, verifyOutput } from "./job-repository";
 import { listClipObjects } from "./object-repository";
 import type { StoredObject } from "./object-repository";
-import { promptsByFrame } from "./object-prompts";
+import { maskSignature, promptsByFrame } from "./object-prompts";
 import { getPaths } from "./paths";
 import { getSettings } from "./settings";
 import { broadcastEvent } from "./events";
@@ -101,6 +101,7 @@ function resolveRefine(raw: unknown): RefineSettings {
   return {
     ...DEFAULT_REFINE_SETTINGS,
     ...input,
+    tier: input.tier === "fast" || input.tier === "best" ? input.tier : "balanced",
     edge: { ...DEFAULT_EDGE_PARAMS, ...(input.edge ?? {}) },
   };
 }
@@ -190,7 +191,7 @@ export async function trackForRender(
         anchorFrame: anchor,
         minFrame: params.startFrame,
         maxFrame: params.endFrame,
-        promptHash: String(object.prompts.length),
+        promptHash: maskSignature([object]),
         promptsByFrame: promptsByFrame(object),
       },
       3_600_000,
@@ -229,6 +230,7 @@ async function renderOne(
   probe: NonNullable<ClipRecord["probe"]>,
   objectIds: string[],
   objectName: string,
+  signature: string,
   index: number,
   count: number,
   report: (values: { stage: string; frame: number; total: number; fps: number; etaSec: number; percent: number }) => void,
@@ -252,9 +254,14 @@ async function renderOne(
       startFrame: params.startFrame,
       endFrame: params.endFrame,
       bitDepth,
+      startTimeSec: probe.startTimeSec,
       timecode: probe.timecode,
+      colorPrimaries: probe.colorPrimaries,
+      colorTransfer: probe.colorTransfer,
+      colorMatrix: probe.colorMatrix,
       refine: params.refine,
       background: params.background,
+      maskSignature: signature,
       includeAudio: hasAudio,
       audioOffsetSec: 0,
     },
@@ -282,6 +289,7 @@ export async function renderForJob(
   signal: AbortSignal,
 ): Promise<RenderOutcome[]> {
   const { clip, probe, objects } = clipForJob(params);
+  const signature = maskSignature(objects);
   const targets =
     params.scope === "per-object"
       ? objects.map((object) => ({ objectIds: [object.id], name: object.name }))
@@ -289,7 +297,7 @@ export async function renderForJob(
   const outcomes: RenderOutcome[] = [];
   for (let index = 0; index < targets.length; index += 1) {
     const target = targets[index]!;
-    const outcome = await renderOne(params, clip, probe, target.objectIds, target.name, index, targets.length, report, signal);
+    const outcome = await renderOne(params, clip, probe, target.objectIds, target.name, signature, index, targets.length, report, signal);
     outcomes.push(outcome);
   }
   return outcomes;

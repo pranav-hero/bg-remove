@@ -207,6 +207,13 @@ function selectCompositeEncoder(format: CompositeFormat, capabilities: Capabilit
   return { codec, pixFmt: "yuv420p", container: "mp4", qualityArgs: qArgs };
 }
 
+function validColorTag(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed === "unknown" || trimmed === "unspecified" || trimmed === "reserved") return null;
+  return value.trim();
+}
+
 export async function createCompositeSession(options: CompositeEncodeOptions): Promise<PipeSession> {
   const inputFmt = options.bitDepth > 8 ? "rgba64le" : "rgba";
   const frameBytes = options.width * options.height * (options.bitDepth > 8 ? 8 : 4);
@@ -241,9 +248,12 @@ export async function createCompositeSession(options: CompositeEncodeOptions): P
   ];
   if (options.threads && options.threads > 0) args.push("-threads", String(options.threads));
   if (options.timecode) args.push("-timecode", options.timecode);
-  if (options.colorPrimaries) args.push("-color_primaries", options.colorPrimaries);
-  if (options.colorTransfer) args.push("-color_trc", options.colorTransfer);
-  if (options.colorMatrix) args.push("-colorspace", options.colorMatrix);
+  const primaries = validColorTag(options.colorPrimaries);
+  const transfer = validColorTag(options.colorTransfer);
+  const matrix = validColorTag(options.colorMatrix);
+  if (primaries) args.push("-color_primaries", primaries);
+  if (transfer) args.push("-color_trc", transfer);
+  if (matrix) args.push("-colorspace", matrix);
   if (spec.container === "mp4") args.push("-movflags", "+faststart");
   args.push("-f", spec.container, tempPath);
   return createPipeSession({

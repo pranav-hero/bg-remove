@@ -4,11 +4,11 @@ import { useCallback, useEffect, useRef } from "react";
 import type { BrushStroke, MaskCandidate, PromptBox } from "@shared/selection";
 import { engineCall } from "@/lib/engine-port";
 import { request } from "@/lib/ipc";
-import { extractFramePrompts, useObjectsStore } from "@/lib/objects-store";
+import { extractFramePrompts, getFrameCandidate, useObjectsStore } from "@/lib/objects-store";
 import { selectSelectedClip, useAppStore } from "@/lib/store";
 import { humanError } from "@/lib/errors";
 import { toast } from "sonner";
-import { drawBoxDraft, drawMaskOverlay } from "./mask-overlay";
+import { drawBoxDraft, drawBrushCursor, drawBrushDraft, drawMaskOverlay, drawPromptPins } from "./mask-overlay";
 
 function reportDecodeFailure(error: unknown): void {
   console.error("mask decode failed", error);
@@ -21,18 +21,23 @@ export function useSelectionOverlay(
 ) {
   const clip = useAppStore(selectSelectedClip);
   const frame = useAppStore((state) => state.viewer.frame);
+  const playing = useAppStore((state) => state.viewer.playing);
+  const mode = useAppStore((state) => state.viewer.mode);
   const frameCount = useAppStore((state) => state.viewer.frameCount);
   const tool = useObjectsStore((state) => state.tool);
   const brushSize = useObjectsStore((state) => state.brushSize);
   const objects = useObjectsStore((state) => state.objects);
+  const activeObjectId = useObjectsStore((state) => state.activeObjectId);
   const frameMasks = useObjectsStore((state) => state.frameMasks);
   const setEmbeddingStatus = useObjectsStore((state) => state.setEmbeddingStatus);
 
   const hoverMaskRef = useRef<{ frame: number; candidate: MaskCandidate } | null>(null);
   const boxDraftRef = useRef<PromptBox | null>(null);
   const brushDraftRef = useRef<BrushStroke | null>(null);
+  const brushCursorRef = useRef<{ x: number; y: number } | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverEpochRef = useRef(0);
+  const prepareEpochRef = useRef(0);
 
   const renderOverlay = useCallback(() => {
     const dims = redrawBase();
@@ -40,26 +45,50 @@ export function useSelectionOverlay(
     if (!dims || !canvas) return;
     const context = canvas.getContext("2d");
     if (!context) return;
-
     if (!clip?.probe) return;
+
     const soloActive = objects.some((o) => o.solo);
-    for (const obj of objects) {
-      if (!obj.visible || (soloActive && !obj.solo)) continue;
-      const prompted = obj.prompts.some((prompt) => prompt.frame === frame);
-      const cand = prompted
-        ? (obj.candidates[obj.candidateIndex] ?? obj.candidates[0] ?? frameMasks[obj.id])
-        : (frameMasks[obj.id] ?? null);
-      if (cand) drawMaskOverlay(context, cand, dims.drawWidth, dims.drawHeight, obj.color, 0.36, clip.probe.width, clip.probe.height);
+    const isBrush = tool === "brush-add" || tool === "brush-erase";
+    if (mode === "mask" || (mode === "source" && isBrush)) {
+      const fillAlpha = mode === "mask" ? 0.36 : 0.14;
+      for (const obj of objects) {
+        if (!obj.visible || (soloActive && !obj.solo)) continue;
+        const cand = getFrameCandidate(obj, frame) ?? frameMasks[obj.id] ?? null;
+        if (cand) drawMaskOverlay(context, cand, dims.drawWidth, dims.drawHeight, obj.color, fillAlpha, clip.probe.width, clip.probe.height);
+      }
     }
 
     if (hoverMaskRef.current && hoverMaskRef.current.frame === frame) {
-      drawMaskOverlay(context, hoverMaskRef.current.candidate, dims.drawWidth, dims.drawHeight, "#ffffff", 0.2, clip.probe.width, clip.probe.height);
+      drawMaskOverlay(context, hoverMaskRef.current.candidate, dims.drawWidth, dims.drawHeight, "#ffffff", 0.22, clip.probe.width, clip.probe.height);
     }
 
-    if (boxDraftRef.current && clip?.probe) {
+    if (mode === "source" || mode === "mask" || isBrush) {
+      const activeObj = objects.find((o) => o.id === activeObjectId && o.clipId === clip.id);
+      if (activeObj) {
+        const framePoints = extractFramePrompts(activeObj, frame).points;
+        drawPromptPins(context, framePoints, clip.probe.width, clip.probe.height, dims.drawWidth, dims.drawHeight);
+      }
+    }
+
+    if (boxDraftRef.current) {
       drawBoxDraft(context, boxDraftRef.current, clip.probe.width, clip.probe.height, dims.drawWidth, dims.drawHeight);
     }
-  }, [canvasRef, redrawBase, objects, frame, clip, frameMasks]);
+    if (brushDraftRef.current) {
+      drawBrushDraft(context, brushDraftRef.current, clip.probe.width, clip.probe.height, dims.drawWidth, dims.drawHeight);
+    }
+    if (isBrush && brushCursorRef.current) {
+      drawBrushCursor(
+        context,
+        brushCursorRef.current,
+        brushSize,
+        tool === "brush-add" ? "add" : "erase",
+        clip.probe.width,
+        clip.probe.height,
+        dims.drawWidth,
+        dims.drawHeight,
+      );
+    }
+  }, [canvasRef, redrawBase, objects, activeObjectId, frame, clip, frameMasks, mode, tool, brushSize]);
 
   useEffect(() => {
     renderOverlay();
@@ -71,31 +100,39 @@ export function useSelectionOverlay(
   useEffect(() => {
     hoverMaskRef.current = null;
     hoverEpochRef.current += 1;
+    prepareEpochRef.current += 1;
+    const epoch = prepareEpochRef.current;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    if (!clipId || !proxyReady) {
+    if (!clipId || !proxyReady || playing) {
       setEmbeddingStatus(null, false);
       return;
     }
     let cancelled = false;
-    setEmbeddingStatus(null, true);
-    void request("seg:prepare", { clipId, frame })
-      .then(() => {
-        if (!cancelled) setEmbeddingStatus(frame, false);
-      })
-      .catch(() => {
-        if (!cancelled) setEmbeddingStatus(null, false);
-      });
+    const timer = setTimeout(() => {
+      setEmbeddingStatus(null, true);
+      void request("seg:prepare", { clipId, frame })
+        .then(() => {
+          if (!cancelled && prepareEpochRef.current === epoch) setEmbeddingStatus(frame, false);
+        })
+        .catch(() => {
+          if (!cancelled && prepareEpochRef.current === epoch) setEmbeddingStatus(null, false);
+        });
+    }, 140);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [clipId, proxyReady, frame, setEmbeddingStatus]);
+  }, [clipId, proxyReady, playing, frame, setEmbeddingStatus]);
 
   const toSourcePoint = useCallback(
-    (clientX: number, clientY: number): { x: number; y: number } | null => {
+    (clientX: number, clientY: number, clamp = false): { x: number; y: number } | null => {
       const canvas = canvasRef.current;
       if (!canvas || !clip?.probe) return null;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
+      if (!clamp && (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom)) {
+        return null;
+      }
       const x = ((clientX - rect.left) / rect.width) * clip.probe.width;
       const y = ((clientY - rect.top) / rect.height) * clip.probe.height;
       return { x: Math.max(0, Math.min(clip.probe.width, x)), y: Math.max(0, Math.min(clip.probe.height, y)) };
@@ -110,10 +147,7 @@ export function useSelectionOverlay(
       const state = useObjectsStore.getState();
       const target = state.objects.find((o) => o.id === objectId);
       if (!target || target.locked || target.clipId !== clip.id) return;
-      if (state.embeddingReadyFrame !== frame) {
-        await request("seg:prepare", { clipId: clip.id, frame });
-        state.setEmbeddingStatus(frame, false);
-      }
+
       const existing = extractFramePrompts(target, frame);
       const nextPoints =
         kind === "point"
@@ -121,11 +155,48 @@ export function useSelectionOverlay(
           : existing.points;
       const nextBox = kind === "box" ? (payload as PromptBox) : existing.box;
       const nextStrokes = kind === "brush" ? [...existing.strokes, payload as BrushStroke] : existing.strokes;
+      const firstPrompt = target.prompts.length === 0;
+      const lastFrame = Math.max(0, useAppStore.getState().viewer.frameCount - 1);
+      const nextPromptFrame = target.prompts
+        .filter((p) => p.frame > frame)
+        .reduce((minF, p) => Math.min(minF, p.frame), lastFrame + 1);
+      const invalidateEnd = Math.min(lastFrame, nextPromptFrame - 1);
+
+      if (kind === "brush" && nextPoints.length === 0 && !nextBox) {
+        const baseMask = getFrameCandidate(target, frame) ?? state.frameMasks[objectId] ?? undefined;
+        const brushed = await engineCall<{ candidate: MaskCandidate }>("seg:brush", {
+          clipId: clip.id,
+          objectId,
+          frame,
+          strokes: [payload as BrushStroke],
+          baseMask,
+          sourceWidth: probe.width,
+          sourceHeight: probe.height,
+        });
+        state.commitPrompt(objectId, { frame, kind, payload, label }, [brushed.candidate], 0);
+        if (firstPrompt && useAppStore.getState().viewer.mode === "source") useAppStore.getState().updateViewer({ mode: "mask" });
+        if (frame < invalidateEnd) {
+          void engineCall("masks:invalidate", { clipId: clip.id, objectId, fromFrame: frame + 1, toFrame: invalidateEnd })
+            .then(() => {
+              const s = useObjectsStore.getState();
+              s.bumpMaskVersion();
+              void s.refreshCoverage(clip.id, [objectId]);
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
       if (nextPoints.length === 0 && !nextBox) return;
+      if (state.embeddingReadyFrame !== frame) {
+        await request("seg:prepare", { clipId: clip.id, frame });
+        state.setEmbeddingStatus(frame, false);
+      }
 
       const decode = () =>
         engineCall<{ candidates: MaskCandidate[]; bestIndex: number }>("seg:decode", {
           clipId: clip.id,
+          objectId,
           frame,
           points: nextPoints,
           box: nextBox,
@@ -142,10 +213,14 @@ export function useSelectionOverlay(
         decoded = await decode();
       }
       state.commitPrompt(objectId, { frame, kind, payload, label }, decoded.candidates, decoded.bestIndex);
-      const lastFrame = Math.max(0, useAppStore.getState().viewer.frameCount - 1);
-      if (frame < lastFrame) {
-        void engineCall("masks:invalidate", { clipId: clip.id, objectId, fromFrame: frame + 1, toFrame: lastFrame })
-          .then(() => state.bumpMaskVersion())
+      if (firstPrompt && useAppStore.getState().viewer.mode === "source") useAppStore.getState().updateViewer({ mode: "mask" });
+      if (frame < invalidateEnd) {
+        void engineCall("masks:invalidate", { clipId: clip.id, objectId, fromFrame: frame + 1, toFrame: invalidateEnd })
+          .then(() => {
+            const s = useObjectsStore.getState();
+            s.bumpMaskVersion();
+            void s.refreshCoverage(clip.id, [objectId]);
+          })
           .catch(() => undefined);
       }
     },
@@ -166,18 +241,34 @@ export function useSelectionOverlay(
   const onPointerMoveSelect = useCallback(
     (clientX: number, clientY: number) => {
       if (!clip?.probe) return;
-      const pt = toSourcePoint(clientX, clientY);
-      if (!pt) return;
+      const isDragging = Boolean(boxDraftRef.current || brushDraftRef.current);
+      const pt = toSourcePoint(clientX, clientY, isDragging);
+      if (!pt) {
+        let dirty = false;
+        if (hoverMaskRef.current) {
+          hoverMaskRef.current = null;
+          dirty = true;
+        }
+        if (brushCursorRef.current) {
+          brushCursorRef.current = null;
+          dirty = true;
+        }
+        if (dirty) renderOverlay();
+        return;
+      }
       if (tool === "box" && boxDraftRef.current) {
         boxDraftRef.current = { ...boxDraftRef.current, x2: pt.x, y2: pt.y };
         renderOverlay();
         return;
       }
-      if ((tool === "brush-add" || tool === "brush-erase") && brushDraftRef.current) {
-        brushDraftRef.current.points.push(pt);
+      if (tool === "brush-add" || tool === "brush-erase") {
+        brushCursorRef.current = pt;
+        if (brushDraftRef.current) brushDraftRef.current.points.push(pt);
+        renderOverlay();
         return;
       }
-      if (tool !== "select") return;
+      if (brushCursorRef.current) brushCursorRef.current = null;
+      if (tool !== "select" || playing) return;
       if (useObjectsStore.getState().embeddingReadyFrame !== frame) return;
 
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -205,26 +296,29 @@ export function useSelectionOverlay(
           .catch(() => undefined);
       }, 40);
     },
-    [clip, frame, tool, toSourcePoint, renderOverlay],
+    [clip, frame, playing, tool, toSourcePoint, renderOverlay],
   );
 
   const onPointerDownSelect = useCallback(
     (event: React.PointerEvent<HTMLDivElement>): boolean => {
       if (!clip?.probe || tool === "hand") return false;
       if (event.button !== 0 && event.button !== 2) return false;
-      const point = toSourcePoint(event.clientX, event.clientY);
+      const point = toSourcePoint(event.clientX, event.clientY, false);
       if (!point) return false;
-      const target = resolveTarget(clip.id, tool === "select");
+      const target = resolveTarget(clip.id, tool === "select" || tool === "box");
       if (target.locked) {
         toast.warning(`${target.locked} is locked.`);
         return true;
       }
       if (tool === "box") {
         boxDraftRef.current = { x1: point.x, y1: point.y, x2: point.x, y2: point.y };
+        renderOverlay();
         return true;
       }
       if (tool === "brush-add" || tool === "brush-erase") {
+        brushCursorRef.current = point;
         brushDraftRef.current = { mode: tool === "brush-add" ? "add" : "erase", radiusPx: brushSize, points: [point] };
+        renderOverlay();
         return true;
       }
       if (tool === "select" && target.id) {
@@ -234,7 +328,7 @@ export function useSelectionOverlay(
       }
       return false;
     },
-    [clip, tool, toSourcePoint, brushSize, resolveTarget, runDecodeForObject],
+    [clip, tool, toSourcePoint, brushSize, resolveTarget, renderOverlay, runDecodeForObject],
   );
 
   const onPointerUpSelect = useCallback(() => {

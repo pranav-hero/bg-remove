@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { engineCall } from "@/lib/engine-port";
 import { selectSelectedClip, useAppStore } from "@/lib/store";
-import { useObjectsStore } from "@/lib/objects-store";
+import { getFrameCandidate, useObjectsStore } from "@/lib/objects-store";
 import { useRefineStore } from "@/lib/refine-store";
 import type { BackgroundSource } from "@shared/background";
 import { SelectionToolbar } from "../objects/tool-bar";
@@ -38,9 +39,10 @@ export function Viewer() {
   const objects = useObjectsStore((state) => state.objects);
   const frameMasks = useObjectsStore((state) => state.frameMasks);
   const soloActive = objects.some((object) => object.solo);
-  const backgroundEntry = useRefineStore((state) => state.byClip[clip?.id ?? ""]);
+  const refineEntry = useRefineStore((state) => state.byClip[clip?.id ?? ""] ?? state.defaults);
   const refined = useRefineStore((state) => state.preview);
-  const background = useMemo<BackgroundSource>(() => backgroundEntry?.background ?? { kind: "transparent" }, [backgroundEntry]);
+  const maskVersion = useObjectsStore((state) => state.maskVersion);
+  const background = useMemo<BackgroundSource>(() => refineEntry.background, [refineEntry]);
   const refinedForFrame = refined && refined.clipId === clip?.id && refined.frame === frame ? refined : null;
   const clipProgress = useAppStore((state) => (clip ? state.progress[clip.id] : undefined));
   const buildingPercent = clipProgress && !clipProgress.done ? Math.round(clipProgress.percent * 100) : null;
@@ -95,26 +97,45 @@ export function Viewer() {
   useEffect(() => {
     if (!playing || !fps) return;
     let raf = 0;
-    const tick = () => {
-      const video = videoRef.current;
-      if (video) {
-        const rate = fps.num / fps.den;
-        const index = Math.floor(video.currentTime * rate + 0.0001);
-        const limited = Math.min(index, outPoint);
-        if (index >= outPoint || video.ended) {
-          video.pause();
-          updateViewer({ playing: false, frame: outPoint });
-          return;
-        }
-        if (limited !== useAppStore.getState().viewer.frame) {
-          setFrame(limited);
-        }
-        paintRef.current();
+    let vfc = 0;
+    const video = videoRef.current as (HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    }) | null;
+    const syncFrame = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      const rate = fps.num / fps.den;
+      const index = Math.floor(el.currentTime * rate + 0.0001);
+      const limited = Math.min(index, outPoint);
+      if (index >= outPoint || el.ended) {
+        el.pause();
+        updateViewer({ playing: false, frame: outPoint });
+        return;
       }
-      raf = requestAnimationFrame(tick);
+      if (limited !== useAppStore.getState().viewer.frame) {
+        setFrame(limited);
+      }
+      paintRef.current();
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    const hasVfc = Boolean(video && typeof video.requestVideoFrameCallback === "function");
+    const onVfc = () => {
+      syncFrame();
+      if (video?.requestVideoFrameCallback) vfc = video.requestVideoFrameCallback(onVfc);
+    };
+    const onRaf = () => {
+      syncFrame();
+      raf = requestAnimationFrame(onRaf);
+    };
+    if (hasVfc && video?.requestVideoFrameCallback) {
+      vfc = video.requestVideoFrameCallback(onVfc);
+    } else {
+      raf = requestAnimationFrame(onRaf);
+    }
+    return () => {
+      if (hasVfc && video?.cancelVideoFrameCallback && vfc) video.cancelVideoFrameCallback(vfc);
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [playing, outPoint, fps, setFrame, updateViewer]);
 
   const redrawBase = useCallback((): { drawWidth: number; drawHeight: number } | null => {
@@ -160,6 +181,10 @@ export function Viewer() {
     const container = containerRef.current;
     if (!canvas || !video || !container || !clip?.probe) return;
     if (mode === "source") {
+      canvas.style.left = "";
+      canvas.style.top = "";
+      canvas.style.width = "";
+      canvas.style.height = "";
       const drawWidth = video.clientWidth;
       const drawHeight = video.clientHeight;
       if (drawWidth <= 0 || drawHeight <= 0) return;
@@ -170,10 +195,6 @@ export function Viewer() {
         canvas.width = targetW;
         canvas.height = targetH;
       }
-      canvas.style.left = video.style.left;
-      canvas.style.top = video.style.top;
-      canvas.style.width = video.style.width;
-      canvas.style.height = video.style.height;
       const context = canvas.getContext("2d");
       if (!context) return;
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -182,7 +203,7 @@ export function Viewer() {
     }
     const masks = objects.flatMap((object) => {
       if (!object.visible || (soloActive && !object.solo)) return [];
-      const candidate = frameMasks[object.id];
+      const candidate = getFrameCandidate(object, frame) ?? frameMasks[object.id];
       return candidate ? [{ candidate, color: object.color }] : [];
     });
     paintPreview({
@@ -197,9 +218,68 @@ export function Viewer() {
       sourceHeight: clip.probe.height,
       masks,
       background,
-      refined: refinedForFrame ? { roi: refinedForFrame.roi, alpha: refinedForFrame.alpha } : null,
+      refined: refinedForFrame
+        ? {
+            roi: refinedForFrame.roi,
+            alpha: refinedForFrame.alpha,
+            spaceWidth: refinedForFrame.spaceWidth,
+            spaceHeight: refinedForFrame.spaceHeight,
+          }
+        : null,
     });
-  }, [mode, zoom, panX, panY, clip, objects, frameMasks, soloActive, background, refinedForFrame]);
+  }, [mode, zoom, panX, panY, clip, frame, objects, frameMasks, soloActive, background, refinedForFrame]);
+
+  useEffect(() => {
+    if ((mode !== "cutout" && mode !== "composite") || playing || !clip?.probe || clip.proxyState !== "ready") {
+      return;
+    }
+    const visibleIds = objects
+      .filter((o) => o.clipId === clip.id && o.visible && (!soloActive || o.solo) && (getFrameCandidate(o, frame) ?? frameMasks[o.id]))
+      .map((o) => o.id);
+    if (visibleIds.length === 0) {
+      useRefineStore.getState().setPreview(null);
+      return;
+    }
+    const epoch = useRefineStore.getState().bumpEpoch();
+    const timer = setTimeout(() => {
+      const store = useRefineStore.getState();
+      store.setPreviewBusy(true);
+      void engineCall<{
+        skipped: boolean;
+        roi?: { x: number; y: number; width: number; height: number };
+        alpha?: Float32Array;
+        spaceWidth?: number;
+        spaceHeight?: number;
+      }>("refine:previewFrame", {
+        clipId: clip.id,
+        objectIds: visibleIds,
+        frame,
+        fpsNum: clip.probe!.fps.num,
+        fpsDen: clip.probe!.fps.den,
+        sourceWidth: clip.probe!.width,
+        sourceHeight: clip.probe!.height,
+        refine: refineEntry.refine,
+      })
+        .then((res) => {
+          const current = useRefineStore.getState();
+          current.setPreviewBusy(false);
+          if (current.previewEpoch !== epoch || res.skipped || !res.roi || !res.alpha) return;
+          current.setPreview({
+            clipId: clip.id,
+            objectId: visibleIds[0]!,
+            frame,
+            roi: res.roi,
+            alpha: res.alpha,
+            spaceWidth: res.spaceWidth,
+            spaceHeight: res.spaceHeight,
+          });
+        })
+        .catch(() => {
+          useRefineStore.getState().setPreviewBusy(false);
+        });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [mode, playing, clip, frame, maskVersion, objects, soloActive, frameMasks, refineEntry.refine]);
 
   useEffect(() => {
     paintRef.current = paint;
@@ -291,18 +371,14 @@ export function Viewer() {
               src={clip.proxyUrl}
               crossOrigin="anonymous"
               className="absolute will-change-transform"
-              style={{ visibility: mode === "source" ? "visible" : "hidden" }}
+              style={{ visibility: mode === "source" || mode === "mask" ? "visible" : "hidden" }}
               playsInline
               muted
               preload="auto"
               draggable={false}
             />
             <canvas ref={previewRef} className="pointer-events-none absolute will-change-transform" />
-            <canvas
-              ref={canvasRef}
-              className="pointer-events-none absolute will-change-transform"
-              style={{ visibility: mode === "source" ? "visible" : "hidden" }}
-            />
+            <canvas ref={canvasRef} className="pointer-events-none absolute will-change-transform" />
           </>
         ) : (
           <ViewerEmptyState clip={clip} buildingPercent={buildingPercent} />

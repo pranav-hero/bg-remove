@@ -3,13 +3,16 @@
 ## Workflow
 1. **Import**: Drag & drop video files or click **Import** (batch import supported; up to 4K, 2 min).
 2. **Select**: Hover the viewer to preview smart masks, click to add positive points, `Alt+Click` (or negative tool) to subtract, or use Box and Brush tools. Manage multiple objects in the **Objects** panel.
-3. **Track**: Track forward or backward across frames. Step frame-by-frame to add correction clicks or brush strokes anywhere.
-4. **Refine**: Adjust **Quality Tier** (`Fast`, `Balanced`, `Best`), edge controls (`Shrink/Grow`, `Feather`, `Softness`, `Clip Black/White`, `Smooth`), `Hair Detail`, `Decontaminate`, and `Stabilize`. Preview updates in real time.
-5. **Output**: Choose **Transparent** (`ProRes 4444` / `4444 XQ` `.mov`, `PNG 16-bit`, `TIFF 16-bit`, `EXR 16-bit`), **Matte** (`.mov` or `PNG 16-bit`), or **Composite** (`ProRes 422 HQ`, `H.264`, `H.265`) over transparent, solid color, image, or video background, then enqueue the render.
+3. **Correct**: Step frame-by-frame to add more clicks, box selections, or brush strokes. Prompt chips under **Subjects** jump to a prompt frame; **×** removes a prompt and invalidates the masks that followed it. **Undo** / **Redo** are in the viewer toolbar.
+4. **Export**: Choose **ProRes 4444 + alpha**, **PNG 16-bit RGBA sequence**, **Matte only**, or **Composite H.264**. Alpha formats keep transparency; only H.264 shows the background picker and composites onto the chosen color. Audio is copied into video formats. Export tracks and renders the current IN–OUT range automatically.
+5. **Finish**: **Show last export** reveals the finished file. Hidden subjects are not exported.
 
 ## Shortcuts & Modes
-- **Step Frame**: `Left` / `Right` arrow keys
+- **Step Frame**: `Left` / `Right` arrow keys (hold `Shift` for ten)
 - **Play / Pause**: `Space`
+- **Set IN / OUT**: `I` / `O`
+- **Tools**: `V` select, `B` box, `P` brush add, `E` brush erase, `H` pan
+- **Display**: `1` source, `2` mask, `3` cutout, `4` composite
 - **Resource Modes** (in **Settings**):
   - **Eco**: `<=50%` duty cycle, 2.5 GB engine budget (auto-selected on battery, thermal fair+, or low RAM).
   - **Balanced**: `<=80%` duty cycle, 4 GB engine budget (AC default).
@@ -21,5 +24,5 @@
 
 ## Troubleshooting
 - **Windows SmartScreen**: Unsigned builds show "Windows protected your PC". Click **More info** then **Run anyway**.
-- **Slow matting / CPU fallback**: On 8 GB RAM systems, `BiRefNet` falls back from DirectML to CPU automatically if GPU memory is exhausted. Switch to **Fast** tier to skip neural matting and use edge ops only.
+- **Export is slow**: Exports decode from the original at full resolution; 4K clips take longer than the proxy preview. Keep the IN–OUT range tight while testing.
 - **Diagnostics & Logs**: Open **Settings -> Open Logs** or **Diagnostics** to inspect cache usage, GPU backend, and logs.

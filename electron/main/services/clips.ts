@@ -52,6 +52,12 @@ function repairClipStates(): void {
       if (state === "ready") patchClip(row.id, { proxyState: "ready", proxyPath: proxyFileFor(row.id), proxyError: null });
       else patchClip(row.id, { proxyState: state, proxyPath: null, proxyError: null });
     }
+    if (row.probe?.vfr && row.probe.durationSec > 0) {
+      const expected = Math.max(1, Math.round((row.probe.durationSec * row.probe.fps.num) / row.probe.fps.den));
+      if (row.probe.frameCount !== expected) {
+        patchClip(row.id, { probe: { ...row.probe, frameCount: expected } });
+      }
+    }
   }
 }
 

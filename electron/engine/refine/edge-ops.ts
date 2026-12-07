@@ -144,3 +144,76 @@ export function applyEdgeOps(
 
   return work;
 }
+
+function boxMean(src: Float32Array, width: number, height: number, radius: number, tmp: Float32Array, dst: Float32Array): void {
+  boxBlurH(src, tmp, width, height, radius);
+  boxBlurV(tmp, dst, width, height, radius);
+}
+
+export function guidedFilterAlpha(
+  rgb: Uint8Array,
+  alpha: Float32Array,
+  trimap: Uint8Array,
+  roiX: number,
+  roiY: number,
+  roiWidth: number,
+  roiHeight: number,
+  sourceWidth: number,
+  hairDetail: number,
+): Float32Array {
+  const len = roiWidth * roiHeight;
+  if (len === 0 || hairDetail <= 0) return new Float32Array(alpha);
+  const radius = Math.max(2, Math.min(8, Math.round(2 + hairDetail * 4)));
+  const eps = 0.002;
+  const guide = new Float32Array(len);
+  const guideSq = new Float32Array(len);
+  const guideAlpha = new Float32Array(len);
+  const tmp = new Float32Array(len);
+  const meanI = new Float32Array(len);
+  const meanP = new Float32Array(len);
+  const meanII = new Float32Array(len);
+  const meanIP = new Float32Array(len);
+
+  for (let ry = 0; ry < roiHeight; ry += 1) {
+    const srcRow = (roiY + ry) * sourceWidth + roiX;
+    const dstRow = ry * roiWidth;
+    for (let rx = 0; rx < roiWidth; rx += 1) {
+      const p = (srcRow + rx) * 3;
+      const g = (0.299 * rgb[p]! + 0.587 * rgb[p + 1]! + 0.114 * rgb[p + 2]!) / 255;
+      const idx = dstRow + rx;
+      const a = alpha[idx]!;
+      guide[idx] = g;
+      guideSq[idx] = g * g;
+      guideAlpha[idx] = g * a;
+    }
+  }
+
+  boxMean(guide, roiWidth, roiHeight, radius, tmp, meanI);
+  boxMean(alpha, roiWidth, roiHeight, radius, tmp, meanP);
+  boxMean(guideSq, roiWidth, roiHeight, radius, tmp, meanII);
+  boxMean(guideAlpha, roiWidth, roiHeight, radius, tmp, meanIP);
+
+  const coeffA = new Float32Array(len);
+  const coeffB = new Float32Array(len);
+  for (let i = 0; i < len; i += 1) {
+    const varI = Math.max(0, meanII[i]! - meanI[i]! * meanI[i]!);
+    const covIP = meanIP[i]! - meanI[i]! * meanP[i]!;
+    const a = covIP / (varI + eps);
+    coeffA[i] = a;
+    coeffB[i] = meanP[i]! - a * meanI[i]!;
+  }
+
+  const meanA = new Float32Array(len);
+  const meanB = new Float32Array(len);
+  boxMean(coeffA, roiWidth, roiHeight, radius, tmp, meanA);
+  boxMean(coeffB, roiWidth, roiHeight, radius, tmp, meanB);
+
+  const out = new Float32Array(alpha);
+  const blendWeight = Math.max(0.25, Math.min(0.95, 0.45 + hairDetail * 0.5));
+  for (let i = 0; i < len; i += 1) {
+    if (trimap[i] !== 128) continue;
+    const q = Math.max(0, Math.min(1, meanA[i]! * guide[i]! + meanB[i]!));
+    out[i] = alpha[i]! * (1 - blendWeight) + q * blendWeight;
+  }
+  return out;
+}

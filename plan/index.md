@@ -25,7 +25,7 @@ Standalone offline desktop app. Click an object, remove its background, export f
 
 Status values: todo, in-progress, done, blocked, optional.
 
-Progress: 45/46 core phases done (P-44 blocked: no macOS host). Optional: 0/3 (skipped per D-12). Current: complete.
+Progress: 45/46 core phases done (P-44 blocked: no macOS host). Optional: 0/3 (skipped per D-12). Current: complete; acceptance hardening applied 2026-12-07.
 
 ## Resume here
 
@@ -110,6 +110,7 @@ Partial scaffolding exists for P-7, P-13, P-14; their logs record what passed an
 | D-11 | Target hardware: Apple Silicon M1 8 GB RAM and Windows 8 GB RAM. Budgets calibrated for 8 GB systems. | P-15 | 2026-12-02 |
 | D-12 | Model bundle: compact 8 GB-optimized core set (`SAM 2.1 tiny` fp16/int8 + `BiRefNet-1024` fp16/int8, Apache-2.0/MIT only; gated P-47/P-48/P-49 skipped). | P-15 | 2026-12-02 |
 | D-13 | Inference backend: `onnxruntime-node@1.31.1`. Windows SAM 2.1 `["dml","webgpu","cpu"]` (DML VE 185 ms, MD 12 ms, IoU 0.9987; 500-iter growth -22.8%). BiRefNet `["dml","cpu"]` (falls back to `cpu` on DML OOM; WebGPU rejected for >16 storage buffers). macOS `["coreml","cpu"]`. | P-16 | 2026-12-02 |
+| D-14 | Acceptance hardening: mask cache stores decoder-native dimensions (512 prompted / 256 tracked); alpha cache is keyed by prompt signature so prompt edits cannot reuse stale alpha; exports carry probe color tags; hidden subjects are excluded from export; UI reduced to import → select → export with prompt-level correction. Neural matting stays off the default path because CPU BiRefNet is ~33 s/frame on the 8 GB target. | P-27, P-34, P-38 | 2026-12-07 |
 
 ## Blockers
 - P-44 blocked: packaging needs a macOS host; the mac-arm64 ffmpeg/ffprobe binaries are now provisioned and checksum-pinned, but the mac capability probe has not run.

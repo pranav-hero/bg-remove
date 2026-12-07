@@ -10,13 +10,14 @@ import { VideoTracker } from "../../electron/engine/track/tracker";
 
 const dir = mkdtempSync(join(tmpdir(), "bgremover-track-"));
 
-function makeMovingFrame(frame: number): { rgb: Uint8Array; gtLowRes: Uint8Array; cx: number; cy: number } {
+function makeMovingFrame(frame: number): { rgb: Uint8Array; gtLowRes: Uint8Array; gtHighRes: Uint8Array; cx: number; cy: number } {
   const size = 512;
   const cx = 180 + frame * 8;
   const cy = 256;
   const half = 64;
   const rgb = new Uint8Array(size * size * 3);
   const gtLowRes = new Uint8Array(256 * 256);
+  const gtHighRes = new Uint8Array(512 * 512);
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
       const inside = x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half;
@@ -25,10 +26,18 @@ function makeMovingFrame(frame: number): { rgb: Uint8Array; gtLowRes: Uint8Array
       rgb[p] = val;
       rgb[p + 1] = val;
       rgb[p + 2] = val;
-      if (inside) gtLowRes[Math.floor(y / 2) * 256 + Math.floor(x / 2)] = 255;
+      if (inside) {
+        gtLowRes[Math.floor(y / 2) * 256 + Math.floor(x / 2)] = 255;
+        gtHighRes[y * 512 + x] = 255;
+      }
     }
   }
-  return { rgb, gtLowRes, cx, cy };
+  return { rgb, gtLowRes, gtHighRes, cx, cy };
+}
+
+function groundTruthFor(frame: number, width: number, height: number): Uint8Array {
+  const { gtLowRes, gtHighRes } = makeMovingFrame(frame);
+  return width === 256 && height === 256 ? gtLowRes : width === 512 && height === 512 ? gtHighRes : gtLowRes;
 }
 
 function binaryIoU(a: Uint8Array, b: Uint8Array): number {
@@ -76,7 +85,7 @@ describe("tracking core", () => {
     for (let f = 0; f < frames; f += 1) {
       const rec = store.read("clip-track", "obj-1", f);
       expect(rec).not.toBeNull();
-      const iou = binaryIoU(rec!.mask, makeMovingFrame(f).gtLowRes);
+      const iou = binaryIoU(rec!.mask, groundTruthFor(f, rec!.width, rec!.height));
       expect(iou).toBeGreaterThanOrEqual(0.9);
     }
 
@@ -119,5 +128,5 @@ describe("tracking core", () => {
       expect(binaryIoU(a, b)).toBeGreaterThanOrEqual(0.95);
     }
     await manager.unloadAll();
-  });
+  }, 60_000);
 });

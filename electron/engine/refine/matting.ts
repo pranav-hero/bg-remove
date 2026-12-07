@@ -3,7 +3,7 @@ import type { RefineSettings } from "../../../shared/refine-params";
 import type { InferenceManager } from "../infer/manager";
 import type { ResourceMode } from "../infer/types";
 import { preprocessRgbToNchw } from "../seg/embeddings";
-import { applyEdgeOps } from "./edge-ops";
+import { applyEdgeOps, guidedFilterAlpha } from "./edge-ops";
 import type { HiResMaskResult, RoiRect } from "./geometry";
 
 export interface MattingResult {
@@ -143,17 +143,19 @@ export class MattingService {
     let baseAlpha = new Float32Array(maskResult.prob);
     let tierUsed: "fast" | "balanced" | "best" = settings.tier;
 
-    if (settings.tier !== "fast") {
+    if (settings.tier === "best") {
       try {
         const modelSize = 1024;
         this.rgbPool = resizeRgbBilinear(sourceRgb, sourceWidth, sourceHeight, roi, modelSize, this.rgbPool ?? undefined);
         this.nchwPool = preprocessRgbToNchw(this.rgbPool, modelSize, this.nchwPool ?? undefined);
         const modelPath = join(this.modelsRoot, "birefnet-lite", "model_fp16.onnx");
+        const providers: Array<"dml" | "coreml" | "cpu"> =
+          process.platform === "win32" ? ["dml", "cpu"] : process.platform === "darwin" ? ["coreml", "cpu"] : ["cpu"];
         const out = await this.manager.run(
           {
             modelPath,
             modelKey: "birefnet-lite:matting",
-            providers: process.platform === "win32" ? ["dml", "cpu"] : process.platform === "darwin" ? ["coreml", "cpu"] : ["cpu"],
+            providers,
             resourceMode: this.resourceMode,
           },
           { input_image: { dtype: "float32", dims: [1, 3, modelSize, modelSize], data: this.nchwPool } },
@@ -164,15 +166,22 @@ export class MattingService {
         this.warnings += 1;
         tierUsed = "fast";
       }
+    } else if (settings.tier === "balanced" && settings.hairDetail > 0) {
+      const guided = guidedFilterAlpha(
+        sourceRgb,
+        maskResult.prob,
+        maskResult.trimap,
+        roi.x,
+        roi.y,
+        roi.width,
+        roi.height,
+        sourceWidth,
+        settings.hairDetail,
+      );
+      baseAlpha = mergeBandMatte(maskResult, guided, otherCores) as Float32Array<ArrayBuffer>;
     }
 
     const edged = applyEdgeOps(baseAlpha, roi.width, roi.height, sourceHeight, settings.edge);
-    if (tierUsed !== "fast") {
-      for (let i = 0; i < edged.length; i += 1) {
-        if (maskResult.trimap[i] === 255) edged[i] = 1;
-        else if (maskResult.trimap[i] === 0) edged[i] = 0;
-      }
-    }
 
     return {
       alpha: edged,

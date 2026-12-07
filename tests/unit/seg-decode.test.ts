@@ -5,9 +5,9 @@ import { InferenceManager } from "../../electron/engine/infer/manager";
 import { EmbeddingService } from "../../electron/engine/seg/embeddings";
 import { MaskDecoderService, applyBrushStrokes } from "../../electron/engine/seg/decoder";
 
-function makeSyntheticBoxRgb(width: number, height: number): { rgb: Uint8Array; gtLowRes: Uint8Array } {
+function makeSyntheticBoxRgb(width: number, height: number): { rgb: Uint8Array; gtMask: Uint8Array } {
   const rgb = new Uint8Array(width * height * 3);
-  const gtLowRes = new Uint8Array(256 * 256);
+  const gtMask = new Uint8Array(512 * 512);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const inBox = x >= 160 && x <= 352 && y >= 156 && y <= 356;
@@ -16,12 +16,12 @@ function makeSyntheticBoxRgb(width: number, height: number): { rgb: Uint8Array; 
       rgb[idx] = val;
       rgb[idx + 1] = val;
       rgb[idx + 2] = val;
-      const mx = Math.floor((x / width) * 256);
-      const my = Math.floor((y / height) * 256);
-      if (inBox) gtLowRes[my * 256 + mx] = 255;
+      const mx = Math.floor((x / width) * 512);
+      const my = Math.floor((y / height) * 512);
+      if (inBox) gtMask[my * 512 + mx] = 255;
     }
   }
-  return { rgb, gtLowRes };
+  return { rgb, gtMask };
 }
 
 function binaryIoU(a: Uint8Array, b: Uint8Array): number {
@@ -49,7 +49,7 @@ describe("prompt decoding & selection API", () => {
     const manager = new InferenceManager({ idleTimeoutMs: 0 });
     const embeddings = new EmbeddingService(manager, modelsRoot, "balanced");
     const decoder = new MaskDecoderService(manager, embeddings, modelsRoot, "balanced");
-    const { rgb, gtLowRes } = makeSyntheticBoxRgb(512, 512);
+    const { rgb, gtMask } = makeSyntheticBoxRgb(512, 512);
 
     const prepared = await embeddings.prepareFrame("clip-1", 0, async () => rgb);
     const pos = await decoder.decodeFromEmbeddings(prepared.embeddings, {
@@ -57,7 +57,7 @@ describe("prompt decoding & selection API", () => {
       sourceWidth: 1920,
       sourceHeight: 1080,
     });
-    const iou = binaryIoU(pos.candidates[0]!.mask, gtLowRes);
+    const iou = binaryIoU(pos.candidates[0]!.mask, gtMask);
     expect(iou).toBeGreaterThanOrEqual(0.9);
 
     const posWithNeg = await decoder.decodeFromEmbeddings(prepared.embeddings, {

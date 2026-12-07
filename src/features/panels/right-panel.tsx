@@ -1,34 +1,21 @@
 "use client";
 
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
 import { ObjectsPanel } from "../objects/objects-panel";
 import { OutputPanel } from "../output/output-panel";
-import { QueuePanel } from "../queue/queue-panel";
 import { RefinePanel } from "../refine/refine-panel";
 
 export function RightPanel() {
   return (
-    <Tabs defaultValue="objects" className="flex h-full min-h-0 flex-col">
-      <div className="px-2 pt-2">
-        <TabsList className="w-full">
-          <TabsTrigger value="objects">Objects</TabsTrigger>
-          <TabsTrigger value="refine">Refine</TabsTrigger>
-          <TabsTrigger value="output">Output</TabsTrigger>
-          <TabsTrigger value="queue">Queue</TabsTrigger>
-        </TabsList>
-      </div>
-      <TabsContent value="objects" className="min-h-0 flex-1">
+    <ScrollArea className="h-full min-h-0">
+      <div className="flex w-full min-w-0 flex-col overflow-x-hidden">
         <ObjectsPanel />
-      </TabsContent>
-      <TabsContent value="refine" className="min-h-0 flex-1">
+        <Separator />
         <RefinePanel />
-      </TabsContent>
-      <TabsContent value="output" className="min-h-0 flex-1">
+        <Separator />
         <OutputPanel />
-      </TabsContent>
-      <TabsContent value="queue" className="min-h-0 flex-1">
-        <QueuePanel />
-      </TabsContent>
-    </Tabs>
+      </div>
+    </ScrollArea>
   );
 }

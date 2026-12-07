@@ -29,9 +29,8 @@ export function AppShell() {
     const modeKeys: Record<string, "source" | "mask" | "matte" | "cutout" | "composite"> = {
       "1": "source",
       "2": "mask",
-      "3": "matte",
-      "4": "cutout",
-      "5": "composite",
+      "3": "cutout",
+      "4": "composite",
     };
     const list: Shortcut[] = [
       {
@@ -106,7 +105,7 @@ export function AppShell() {
         group: "Selection",
         handler: () => {
           const activeId = useObjectsStore.getState().activeObjectId;
-          if (activeId) useObjectsStore.getState().cycleCandidate(activeId);
+          if (activeId) useObjectsStore.getState().cycleCandidate(activeId, useAppStore.getState().viewer.frame);
         },
       },
       {
@@ -137,7 +136,7 @@ export function AppShell() {
     <div className="flex h-screen w-full flex-col overflow-hidden">
       <TopBar />
       <div className="flex min-h-0 flex-1">
-        <aside className="bg-card flex w-[240px] shrink-0 flex-col border-r 2xl:w-[264px]">
+        <aside className="bg-card flex w-[224px] shrink-0 flex-col border-r xl:w-[252px]">
           <div className="flex h-8 items-center gap-1 border-b px-2">
             <PanelLeft className="text-muted-foreground size-3" />
             <span className="text-[11px] font-medium">Clips</span>
@@ -151,12 +150,12 @@ export function AppShell() {
             <Transport />
           </div>
         </main>
-        <aside className="bg-card flex w-[280px] shrink-0 flex-col border-l 2xl:w-[300px]">
+        <aside className="bg-card flex w-[292px] shrink-0 flex-col border-l xl:w-[312px]">
           <div className="flex h-8 items-center gap-1 border-b px-2">
             <PanelRight className="text-muted-foreground size-3" />
             <span className="text-[11px] font-medium">Inspector</span>
             <Separator orientation="vertical" className="mx-1 h-3" />
-            <span className="text-muted-foreground truncate text-[10px]">{clip?.name ?? "no clip"}</span>
+            <span className="text-muted-foreground truncate text-[10px]">{clip?.name ?? "No clip selected"}</span>
             {clips.length > 0 ? (
               <Button
                 variant="ghost"

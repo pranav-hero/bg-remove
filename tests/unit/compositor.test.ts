@@ -27,4 +27,28 @@ describe("compositor & backgrounds", () => {
     expect(packed[0]).toBe(200);
     expect(packed[3]).toBe(128);
   });
+
+  it("preserves full 16-bit precision for 10-bit rgb48le sources and expands 8-bit to rgba64le cleanly", () => {
+    const w = 8;
+    const h = 8;
+    const fg16 = new Uint16Array(w * h * 3).fill(50000);
+    const bg16 = makeSolidBackgroundRgb(BACKGROUND_PRESETS.green, w, h, 10) as Uint16Array;
+    expect(bg16[1]).toBe(Math.round((177 / 255) * 65535));
+
+    const halfAlpha = new Float32Array(w * h).fill(0.5);
+    const fullAlpha = new Float32Array(w * h).fill(1);
+    const compFull = compositeStraightAlpha(fg16, fullAlpha, bg16, w, h, 10) as Uint16Array;
+    expect(compFull[0]).toBe(50000);
+
+    const packed10 = packStraightRgbaBuffer(fg16, halfAlpha, w, h, 10) as unknown as Uint8Array;
+    const u16View = new Uint16Array(packed10.buffer, packed10.byteOffset, packed10.byteLength / 2);
+    expect(u16View[0]).toBe(50000);
+    expect(u16View[3]).toBe(Math.round(0.5 * 65535));
+
+    const fg8 = new Uint8Array(w * h * 3).fill(255);
+    const packed16From8 = packStraightRgbaBuffer(fg8, fullAlpha, w, h, 16) as unknown as Uint8Array;
+    const u16From8 = new Uint16Array(packed16From8.buffer, packed16From8.byteOffset, packed16From8.byteLength / 2);
+    expect(u16From8[0]).toBe(65535);
+    expect(u16From8[3]).toBe(65535);
+  });
 });

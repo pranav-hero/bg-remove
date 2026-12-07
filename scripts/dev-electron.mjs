@@ -68,10 +68,12 @@ function stopElectron() {
 }
 
 function startElectron() {
+  const env = { ...process.env, ELECTRON_START_URL: devServerUrl, NODE_ENV: "development" };
+  delete env.ELECTRON_RUN_AS_NODE;
   electronProcess = spawn(electronBinary, [".", ...extraElectronArgs], {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, ELECTRON_START_URL: devServerUrl, NODE_ENV: "development" },
+    env,
   });
   electronProcess.on("exit", (code) => {
     if (!shuttingDown && code === 0) process.exit(0);

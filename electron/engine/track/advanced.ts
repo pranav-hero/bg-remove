@@ -4,10 +4,10 @@ import type { BrushStroke, PromptBox, PromptPoint } from "../../../shared/select
 import type { InferenceManager } from "../infer/manager";
 import type { ResourceMode, TensorData } from "../infer/types";
 import type { MaskCacheStore } from "../masks/store";
-import { applyBrushStrokes, quantizeMaskLogits } from "../seg/decoder";
+import { applyBrushStrokes, applyStrokesToLogits, computeMaskBbox, quantizeMaskLogits } from "../seg/decoder";
 import type { MaskDecoderService } from "../seg/decoder";
 import type { EmbeddingService, FrameEmbeddings } from "../seg/embeddings";
-import type { VideoTracker } from "./tracker";
+import type { TrackProgress, VideoTracker } from "./tracker";
 
 export interface TrackObjectSpec {
   objectId: string;
@@ -98,9 +98,11 @@ export async function trackBidirectional(
     sourceHeight: number;
     promptsByFrame: Map<number, { points: PromptPoint[]; box?: PromptBox | null; strokes: BrushStroke[] }>;
     loadRgb: (frame: number) => Promise<Uint8Array>;
+    onProgress?: (progress: TrackProgress) => void;
     signal?: AbortSignal;
   },
 ): Promise<{ forwardFrames: number; backwardFrames: number }> {
+  const totalRange = Math.max(1, options.maxFrame - options.minFrame + 1);
   const fwd = await tracker.trackRange({
     clipId: options.clipId,
     objectId: options.objectId,
@@ -111,6 +113,13 @@ export async function trackBidirectional(
     sourceHeight: options.sourceHeight,
     promptsByFrame: options.promptsByFrame,
     loadRgb: options.loadRgb,
+    onProgress: (p) => {
+      options.onProgress?.({
+        ...p,
+        total: totalRange,
+        etaSec: (totalRange - p.completed) / Math.max(0.01, p.fps),
+      });
+    },
     signal: options.signal,
   });
   let bwdFrames = 0;
@@ -125,6 +134,15 @@ export async function trackBidirectional(
       sourceHeight: options.sourceHeight,
       promptsByFrame: options.promptsByFrame,
       loadRgb: options.loadRgb,
+      onProgress: (p) => {
+        const overall = Math.min(totalRange, fwd.frames + Math.max(0, p.completed - 1));
+        options.onProgress?.({
+          ...p,
+          completed: overall,
+          total: totalRange,
+          etaSec: (totalRange - overall) / Math.max(0.01, p.fps),
+        });
+      },
       signal: options.signal,
     });
     bwdFrames = bwd.frames;
@@ -178,6 +196,8 @@ export async function trackMultiObject(options: {
       banks.set(obj.objectId, bank);
 
       let lowResMask: Uint8Array;
+      let maskWidth = 256;
+      let maskHeight = 256;
       let bbox: { x: number; y: number; width: number; height: number };
       let score: number;
       let highResLogits: Float32Array;
@@ -194,6 +214,8 @@ export async function trackMultiObject(options: {
         });
         const best = decoded.candidates[decoded.bestIndex]!;
         lowResMask = best.mask;
+        maskWidth = best.width;
+        maskHeight = best.height;
         bbox = best.bbox;
         score = best.score;
         highResLogits = decoded.highResLogits;
@@ -244,14 +266,18 @@ export async function trackMultiObject(options: {
             input_labels: { dtype: "int32", dims: [1, 1, 1], data: new Int32Array([-1]) },
           },
         );
-        const q = quantizeMaskLogits(mdOut.low_res_mask!.data as Float32Array, 256, 256);
+        highResLogits = new Float32Array(mdOut.high_res_mask!.data as Float32Array);
+        const q = quantizeMaskLogits(highResLogits, 512, 512);
         if (prompt?.strokes && prompt.strokes.length > 0) {
-          applyBrushStrokes(q.mask, 256, 256, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          applyBrushStrokes(q.mask, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          applyStrokesToLogits(highResLogits, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          q.bbox = computeMaskBbox(q.mask, 512, 512);
         }
         lowResMask = q.mask;
+        maskWidth = 512;
+        maskHeight = 512;
         bbox = q.bbox;
         score = Number((mdOut.iou?.data as Float32Array | undefined)?.[0] ?? 0);
-        highResLogits = new Float32Array(mdOut.high_res_mask!.data as Float32Array);
         scoreLogit = (mdOut.object_score_logits?.data as Float32Array | undefined)?.[0] ?? 0;
         pointer = new Float32Array((mdOut.object_pointer?.data as Float32Array | undefined) ?? []);
       } else {
@@ -288,8 +314,8 @@ export async function trackMultiObject(options: {
 
       options.maskStore.write(options.clipId, obj.objectId, {
         frame,
-        width: 256,
-        height: 256,
+        width: maskWidth,
+        height: maskHeight,
         bbox,
         score,
         state: prompt ? "prompted" : "tracked",

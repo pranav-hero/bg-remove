@@ -20,13 +20,11 @@ export function SelectionToolbar() {
   const selectedClipId = useAppStore((state) => state.selectedId);
   const tool = useObjectsStore((state) => state.tool);
   const brushSize = useObjectsStore((state) => state.brushSize);
-  const brushHardness = useObjectsStore((state) => state.brushHardness);
   const canUndo = useObjectsStore((state) => state.past.length > 0);
   const canRedo = useObjectsStore((state) => state.future.length > 0);
   const embeddingBusy = useObjectsStore((state) => state.embeddingBusy);
   const setTool = useObjectsStore((state) => state.setTool);
   const setBrushSize = useObjectsStore((state) => state.setBrushSize);
-  const setBrushHardness = useObjectsStore((state) => state.setBrushHardness);
   const undo = useObjectsStore((state) => state.undo);
   const redo = useObjectsStore((state) => state.redo);
   const isBrush = tool === "brush-add" || tool === "brush-erase";
@@ -91,15 +89,6 @@ export function SelectionToolbar() {
             onValueChange={(v) => setBrushSize(Array.isArray(v) ? (v[0] ?? 24) : v)}
           />
           <span className="w-7 tabular-nums">{brushSize}</span>
-          <span className="text-muted-foreground">Hard</span>
-          <Slider
-            className="w-14"
-            value={[brushHardness]}
-            min={0}
-            max={100}
-            step={5}
-            onValueChange={(v) => setBrushHardness(Array.isArray(v) ? (v[0] ?? 90) : v)}
-          />
         </div>
       ) : null}
       {embeddingBusy ? <span className="text-muted-foreground ml-auto text-[10px]">encoding…</span> : null}

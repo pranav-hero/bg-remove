@@ -34,8 +34,12 @@ export interface RenderJobRequest {
   endFrame: number;
   bitDepth: number;
   timecode?: string | null;
+  colorPrimaries?: string | null;
+  colorTransfer?: string | null;
+  colorMatrix?: string | null;
   refine: RefineSettings;
   background: BackgroundSource;
+  maskSignature?: string;
   maskStore: MaskCacheStore;
   matting: MattingService;
   alphaCache?: AlphaCache;
@@ -74,7 +78,7 @@ export async function renderSingleFrame(options: {
   const rgb8 =
     options.sourceRgb instanceof Uint8Array
       ? options.sourceRgb
-      : Uint8Array.from(options.sourceRgb, (v) => Math.min(255, v >> Math.max(0, options.bitDepth - 8)));
+      : Uint8Array.from(options.sourceRgb, (v) => Math.min(255, v >> 8));
 
   for (const objectId of options.objectIds) {
     const rec = options.maskStore.read(options.clipId, objectId, options.frame);
@@ -123,7 +127,7 @@ export async function renderSingleFrame(options: {
 export async function runRenderPipeline(req: RenderJobRequest): Promise<RenderReport> {
   const total = Math.max(1, req.endFrame - req.startFrame + 1);
   const stabilizer = new TemporalStabilizer();
-  const cacheKey = `${req.clipId}/${hashRefineParams({ objectIds: req.objectIds, refine: req.refine })}`;
+  const cacheKey = `${req.clipId}/${hashRefineParams({ objectIds: req.objectIds, refine: req.refine, maskSignature: req.maskSignature ?? "" })}`;
   const stageMs = { decode: 0, refine: 0, composite: 0, encode: 0 };
   let cacheHits = 0;
 
@@ -148,6 +152,9 @@ export async function runRenderPipeline(req: RenderJobRequest): Promise<RenderRe
           bitDepth: req.bitDepth,
           profile: req.outputFormat === "prores4444xq" ? "4444xq" : "4444",
           timecode: req.timecode,
+          colorPrimaries: req.colorPrimaries,
+          colorTransfer: req.colorTransfer,
+          colorMatrix: req.colorMatrix,
           signal: req.signal,
         })
       : isSeq
@@ -187,6 +194,9 @@ export async function runRenderPipeline(req: RenderJobRequest): Promise<RenderRe
               frameCount: total,
               bitDepth: req.bitDepth,
               timecode: req.timecode,
+              colorPrimaries: req.colorPrimaries,
+              colorTransfer: req.colorTransfer,
+              colorMatrix: req.colorMatrix,
               signal: req.signal,
             });
 

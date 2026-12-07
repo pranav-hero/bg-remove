@@ -1,15 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  clampFrame,
-  conformRate,
-  formatTimecodeFromSeconds,
-  frameToSeconds,
-  normalizeRange,
-  secondsToFrame,
-  seekSeconds,
-  timecodeFromFrame,
-} from "../../shared/frame-math";
+import { conformRate, clampFrame, formatTimecodeFromSeconds, frameToSeconds, normalizeRange, secondsToFrame, seekSeconds, timecodeFromFrame } from "../../shared/frame-math";
 import { fitTransform, imageToScreen, letterboxRect, modelToSource, screenToImage, sourceToModel } from "../../shared/geometry";
+import { parseProbe } from "../../shared/probe";
 
 const rates = [
   { fps: { num: 24000, den: 1001 }, label: "23.976" },
@@ -104,5 +96,32 @@ describe("geometry", () => {
         expect(Math.abs(round.y - point.y)).toBeLessThan(0.01);
       }
     }
+  });
+
+  it("computes conformed CFR frameCount for VFR streams and strips placeholder color tags", () => {
+    const probed = parseProbe({
+      streams: [
+        {
+          codec_type: "video",
+          codec_name: "h264",
+          width: 320,
+          height: 180,
+          r_frame_rate: "30/1",
+          avg_frame_rate: "48000/1967",
+          nb_frames: "48",
+          duration: "1.966667",
+          pix_fmt: "yuv420p",
+          color_primaries: "unknown",
+          color_transfer: "unspecified",
+          color_space: "reserved",
+        },
+      ],
+      format: { format_name: "mp4", duration: "1.966667" },
+    });
+    expect(probed.vfr).toBe(true);
+    expect(probed.frameCount).toBe(59);
+    expect(probed.colorPrimaries).toBeNull();
+    expect(probed.colorTransfer).toBeNull();
+    expect(probed.colorMatrix).toBeNull();
   });
 });

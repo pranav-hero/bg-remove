@@ -43,6 +43,7 @@ next-env.d.ts
 # electron
 dist-electron/
 release/
+release-fresh/
 
 # generated media
 tests/fixtures/

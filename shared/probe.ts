@@ -107,7 +107,10 @@ export function parseProbe(json: ProbeJson, options: ProbeOptions = {}): ClipPro
   const duration = Number(video.duration ?? json.format?.duration ?? options.fallbackDuration ?? 0);
   const nbFrames = Number(video.nb_frames ?? "");
   const counted = options.countedFrames ?? (video.nb_read_frames ? Number(video.nb_read_frames) : null);
-  const frameCount = Number.isFinite(nbFrames) && nbFrames > 0 ? nbFrames : (counted ?? Math.round((duration * fps.num) / fps.den));
+  const conformed = conformRate(fps);
+  const conformedDurationFrames = duration > 0 ? Math.max(1, Math.round((duration * conformed.fps.num) / conformed.fps.den)) : 0;
+  const rawFrameCount = Number.isFinite(nbFrames) && nbFrames > 0 ? nbFrames : (counted ?? conformedDurationFrames);
+  const frameCount = vfr && conformedDurationFrames > 0 ? conformedDurationFrames : rawFrameCount;
   const exact = (Number.isFinite(nbFrames) && nbFrames > 0) || counted !== null;
 
   const audio: AudioStreamInfo[] = audioStreams.map((stream, index) => ({
@@ -120,8 +123,13 @@ export function parseProbe(json: ProbeJson, options: ProbeOptions = {}): ClipPro
   }));
 
   const pixFmt = video.pix_fmt ?? "yuv420p";
-  const transfer = video.color_transfer ?? null;
-  const conformed = conformRate(fps);
+  const cleanColorTag = (value: string | undefined): string | null => {
+    if (!value) return null;
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed || trimmed === "unknown" || trimmed === "unspecified" || trimmed === "reserved") return null;
+    return value.trim();
+  };
+  const transfer = cleanColorTag(video.color_transfer);
 
   return {
     width,
@@ -139,9 +147,9 @@ export function parseProbe(json: ProbeJson, options: ProbeOptions = {}): ClipPro
     pixFmt,
     bitDepth: bitDepthOf(pixFmt, video.bits_per_raw_sample),
     colorRange: video.color_range === "pc" ? "pc" : video.color_range === "tv" ? "tv" : "unknown",
-    colorPrimaries: video.color_primaries ?? null,
+    colorPrimaries: cleanColorTag(video.color_primaries),
     colorTransfer: transfer,
-    colorMatrix: video.color_space ?? null,
+    colorMatrix: cleanColorTag(video.color_space),
     hdr: transfer === "smpte2084" || transfer === "arib-std-b67",
     hasAlpha: alphaFormats.some((format) => pixFmt.startsWith(format)) || Boolean(video.tags?.["alpha_mode"]),
     audio,
@@ -163,6 +171,7 @@ const supportedCodecs = new Set([
   "tiff",
   "exr",
   "vpx",
+  "vp8",
   "vp9",
   "av1",
   "qtrle",
@@ -171,6 +180,14 @@ const supportedCodecs = new Set([
   "dvvideo",
   "mpeg2video",
   "mpeg4",
+  "wmv3",
+  "vc1",
+  "h263",
+  "theora",
+  "huffyuv",
+  "utvideo",
+  "cfhd",
+  "cineform",
 ]);
 
 export function assertSupportedCodec(codec: string): void {

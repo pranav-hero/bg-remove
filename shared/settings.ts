@@ -19,13 +19,13 @@ export const settingsSchema = z.object({
   outputDir: z.string().nullable().default(null),
   qualityDefaults: z
     .object({
-      tier: z.enum(["fast", "balanced", "best"]).default("fast"),
+      tier: z.enum(["fast", "balanced", "best"]).default("balanced"),
       edgeFeatherPx: z.number().min(0).max(40).default(1),
       edgeShrinkPx: z.number().min(-40).max(40).default(0),
       decontaminate: z.boolean().default(true),
       stabilize: z.boolean().default(true),
     })
-    .default({ tier: "fast", edgeFeatherPx: 1, edgeShrinkPx: 0, decontaminate: true, stabilize: true }),
+    .default({ tier: "balanced", edgeFeatherPx: 1, edgeShrinkPx: 0, decontaminate: true, stabilize: true }),
   refineByClip: z
     .record(z.string(), z.object({ refine: refineSettingsSchema, background: backgroundSchema }))
     .default({}),

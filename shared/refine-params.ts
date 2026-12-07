@@ -40,7 +40,7 @@ export interface RefineSettings {
 }
 
 export const DEFAULT_REFINE_SETTINGS: RefineSettings = {
-  tier: "fast",
+  tier: "balanced",
   hairDetail: 0.5,
   edge: DEFAULT_EDGE_PARAMS,
   decontaminate: true,
@@ -59,7 +59,7 @@ export const edgeParamsSchema = z.object({
 });
 
 export const refineSettingsSchema = z.object({
-  tier: z.enum(["fast", "balanced", "best"]).default("fast"),
+  tier: z.enum(["fast", "balanced", "best"]).default("balanced"),
   hairDetail: z.number().min(0).max(1).default(0.5),
   edge: edgeParamsSchema.default(DEFAULT_EDGE_PARAMS),
   decontaminate: z.boolean().default(true),

@@ -8,7 +8,7 @@
     "build": "npm run build:next && npm run build:electron && electron-builder --config electron-builder.json",
     "build:next": "next build",
     "build:electron": "node -e \"require('node:fs').rmSync('dist-electron',{recursive:true,force:true})\" && node scripts/build-electron.mjs",
-    "start": "cross-env NODE_ENV=production electron .",
+    "start": "node scripts/start-electron.mjs",
     "lint": "eslint",
     "check:types": "tsc --noEmit",
     "check:electron": "tsc -p tsconfig.electron.json --noEmit",

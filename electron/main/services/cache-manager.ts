@@ -125,6 +125,9 @@ export function clearCacheScope(cacheRoot: string, scope: CacheScope): void {
   for (const sub of scopes) {
     rmSync(join(cacheRoot, sub), { recursive: true, force: true });
   }
+  if (scope === "masks") {
+    rmSync(join(cacheRoot, "alpha"), { recursive: true, force: true });
+  }
 }
 
 export async function assertFreeDiskSpace(dir: string, requiredBytes: number): Promise<void> {

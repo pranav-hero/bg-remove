@@ -9,14 +9,19 @@ import type { RefineSettings } from "../../../shared/refine-params";
 import { muxAudioIntoVideo } from "../encode-audio";
 import { verifySequenceOutput } from "../encode-formats";
 import { verifyProresOutput } from "../encode-prores";
-import { probeCapabilities, resolveBinaries, runBinaryBuffer } from "../ffmpeg";
+import { probeCapabilities, resolveBinaries } from "../ffmpeg";
 import type { Binaries } from "../ffmpeg";
+import { streamFullResFrames } from "../frames";
+import type { PooledFrame } from "../frames";
+import { createEngineLogger } from "../logger";
 import type { MethodMap } from "../media";
 import { MattingService } from "../refine/matting";
 import { getInferenceManager, getMaskStore } from "../seg";
 import { AlphaCache } from "./alpha-cache";
 import { runRenderPipeline } from "./pipeline";
 import type { RenderReport } from "./pipeline";
+
+const log = createEngineLogger("render");
 
 interface RenderParams {
   clipId: string;
@@ -30,9 +35,14 @@ interface RenderParams {
   startFrame: number;
   endFrame: number;
   bitDepth: number;
+  startTimeSec?: number;
   timecode?: string | null;
+  colorPrimaries?: string | null;
+  colorTransfer?: string | null;
+  colorMatrix?: string | null;
   refine: RefineSettings;
   background: BackgroundSource;
+  maskSignature?: string;
   includeAudio: boolean;
   audioOffsetSec?: number;
 }
@@ -44,41 +54,79 @@ function isSequence(format: OutputFormat): boolean {
   return sequenceFormats.has(format);
 }
 
-async function sourceFrame(
+function createSourceFrameLoader(
   binaries: Binaries,
-  params: { input: string; frame: number; fpsNum: number; fpsDen: number; width: number; height: number; bitDepth: number },
+  options: RenderParams,
   signal: AbortSignal,
-): Promise<Uint8Array | Uint16Array> {
-  const seek = Math.max(0, (params.frame * params.fpsDen) / params.fpsNum - 0.001);
-  const wide = params.bitDepth > 8;
-  const pixFmt = wide ? "rgb48le" : "rgb24";
-  const { buffer } = await runBinaryBuffer(
-    binaries.ffmpeg,
-    [
-      "-nostdin",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-ss",
-      seek.toFixed(6),
-      "-i",
-      params.input,
-      "-frames:v",
-      "1",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      pixFmt,
-      "pipe:1",
-    ],
-    signal,
-  );
-  const expected = params.width * params.height * 3 * (wide ? 2 : 1);
-  if (buffer.byteLength !== expected) {
-    throw new AppError("E_IO", `source frame size ${buffer.byteLength} != ${expected} at frame ${params.frame}`, true);
-  }
-  if (wide) return new Uint16Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength));
-  return new Uint8Array(buffer);
+): { load: (frame: number) => Promise<Uint8Array | Uint16Array>; close: () => Promise<void> } {
+  const wide = options.bitDepth > 8;
+  const sampleCount = options.width * options.height * 3;
+  const scratch8 = wide ? null : new Uint8Array(sampleCount);
+  const scratch16 = wide ? new Uint16Array(sampleCount) : null;
+  let iterator: AsyncGenerator<PooledFrame> | null = null;
+  let current: PooledFrame | null = null;
+
+  const ensureIterator = () => {
+    if (!iterator) {
+      iterator = streamFullResFrames({
+        ffmpeg: binaries.ffmpeg,
+        input: options.sourcePath,
+        start: options.startFrame,
+        end: options.endFrame,
+        fps: options.fps,
+        width: options.width,
+        height: options.height,
+        bitDepth: options.bitDepth,
+        startTimeSec: options.startTimeSec ?? 0,
+        signal,
+      });
+    }
+    return iterator;
+  };
+
+  const load = async (targetFrame: number): Promise<Uint8Array | Uint16Array> => {
+    const stream = ensureIterator();
+    while (current === null || current.index < targetFrame) {
+      if (current) {
+        current.release();
+        current = null;
+      }
+      const next = await stream.next();
+      if (next.done || !next.value) {
+        throw new AppError("E_IO", `source stream ended before frame ${targetFrame}`, true);
+      }
+      current = next.value;
+    }
+    if (current.index !== targetFrame) {
+      throw new AppError("E_IO", `source stream misaligned: got ${current.index}, expected ${targetFrame}`, true);
+    }
+    const frame = current;
+    current = null;
+    try {
+      if (wide && scratch16) {
+        const view = new Uint16Array(frame.data.buffer, frame.data.byteOffset, sampleCount);
+        scratch16.set(view);
+        return scratch16;
+      }
+      scratch8!.set(frame.data.subarray(0, sampleCount));
+      return scratch8!;
+    } finally {
+      frame.release();
+    }
+  };
+
+  const close = async () => {
+    if (current) {
+      current.release();
+      current = null;
+    }
+    if (iterator) {
+      await iterator.return(undefined).catch(() => undefined);
+      iterator = null;
+    }
+  };
+
+  return { load, close };
 }
 
 async function outputSize(path: string, format: OutputFormat): Promise<number> {
@@ -118,78 +166,79 @@ export function registerRenderMethods(methods: MethodMap, getInit: () => EngineI
     const started = performance.now();
     const total = Math.max(1, options.endFrame - options.startFrame + 1);
 
-    const report = await runRenderPipeline({
-      ffmpeg: bins.ffmpeg,
-      capabilities,
-      clipId: options.clipId,
-      objectIds: options.objectIds,
-      outputFormat: options.outputFormat,
-      outputPath: options.outputPath,
-      width: options.width,
-      height: options.height,
-      fps: options.fps,
-      startFrame: options.startFrame,
-      endFrame: options.endFrame,
-      bitDepth: options.bitDepth,
-      timecode: options.timecode ?? null,
-      refine: options.refine,
-      background: options.background,
-      maskStore,
-      matting,
-      alphaCache,
-      loadSourceRgb: (frame) =>
-        sourceFrame(
-          bins,
-          {
-            input: options.sourcePath,
-            frame,
-            fpsNum: options.fps.num,
-            fpsDen: options.fps.den,
-            width: options.width,
-            height: options.height,
-            bitDepth: options.bitDepth,
-          },
-          signal,
-        ),
-      onProgress: (info) => {
-        const elapsed = Math.max(0.001, (performance.now() - started) / 1000);
-        const fps = info.completed / elapsed;
-        process.parentPort?.postMessage({
-          kind: "event",
-          method: "progress",
-          params: {
-            id: options.clipId,
-            requestId,
-            frame: info.frame,
-            completed: info.completed,
-            total: info.total,
-            fps,
-            etaSec: (info.total - info.completed) / Math.max(0.01, fps),
-            percent: info.completed / Math.max(1, info.total),
-          },
-        });
-      },
-      signal,
-    });
+    const loader = createSourceFrameLoader(bins, options, signal);
+    let report: RenderReport;
+    try {
+      report = await runRenderPipeline({
+        ffmpeg: bins.ffmpeg,
+        capabilities,
+        clipId: options.clipId,
+        objectIds: options.objectIds,
+        outputFormat: options.outputFormat,
+        outputPath: options.outputPath,
+        width: options.width,
+        height: options.height,
+        fps: options.fps,
+        startFrame: options.startFrame,
+        endFrame: options.endFrame,
+        bitDepth: options.bitDepth,
+        timecode: options.timecode ?? null,
+        colorPrimaries: options.colorPrimaries ?? null,
+        colorTransfer: options.colorTransfer ?? null,
+        colorMatrix: options.colorMatrix ?? null,
+        refine: options.refine,
+        background: options.background,
+        maskSignature: options.maskSignature,
+        maskStore,
+        matting,
+        alphaCache,
+        loadSourceRgb: loader.load,
+        onProgress: (info) => {
+          const elapsed = Math.max(0.001, (performance.now() - started) / 1000);
+          const fps = info.completed / elapsed;
+          process.parentPort?.postMessage({
+            kind: "event",
+            method: "progress",
+            params: {
+              id: options.clipId,
+              requestId,
+              frame: info.frame,
+              completed: info.completed,
+              total: info.total,
+              fps,
+              etaSec: (info.total - info.completed) / Math.max(0.01, fps),
+              percent: info.completed / Math.max(1, info.total),
+            },
+          });
+        },
+        signal,
+      });
+    } finally {
+      await loader.close();
+    }
 
     if (report.framesOut !== total) {
       throw new AppError("E_ENCODER", `rendered ${report.framesOut} of ${total} frames`, false);
     }
 
     if (options.includeAudio && videoFormats.has(options.outputFormat)) {
+      const trimSec = Math.max(0, (options.startTimeSec ?? 0) + options.startFrame / (options.fps.num / options.fps.den));
       try {
         await muxAudioIntoVideo(bins.ffmpeg, options.outputPath, options.sourcePath, options.outputPath, {
           audioStartOffsetSec: options.audioOffsetSec ?? 0,
-          audioTrimSec: options.startFrame / (options.fps.num / options.fps.den),
+          audioTrimSec: trimSec,
           preferPcmForMov: true,
           signal,
         });
-      } catch {
+      } catch (firstErr) {
+        log.warn("pcm audio mux failed, retrying fallback codec", { reason: String(firstErr) });
         await muxAudioIntoVideo(bins.ffmpeg, options.outputPath, options.sourcePath, options.outputPath, {
           audioStartOffsetSec: options.audioOffsetSec ?? 0,
-          audioTrimSec: options.startFrame / (options.fps.num / options.fps.den),
+          audioTrimSec: trimSec,
           signal,
-        }).catch(() => undefined);
+        }).catch((secondErr) => {
+          log.warn("audio mux skipped", { reason: String(secondErr) });
+        });
       }
     }
 

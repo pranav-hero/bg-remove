@@ -201,7 +201,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
             {
               clipId,
               frame: 0,
-              points: [{ x: probe.width / 2, y: probe.height / 2, label: 1 }],
+              points: [{ x: probe.width * Number(process.env.BG_SMOKE_SEG_X ?? 0.5), y: probe.height * Number(process.env.BG_SMOKE_SEG_Y ?? 0.5), label: 1 }],
               box: null,
               strokes: [],
               sourceWidth: probe.width,
@@ -275,7 +275,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
             minFrame: 0,
             maxFrame: lastFrame,
             promptHash: "smoke",
-            promptsByFrame: [[0, { points: [{ x: probe.width / 2, y: probe.height / 2, label: 1 }], box: null, strokes: [] }]],
+            promptsByFrame: [[0, { points: [{ x: probe.width * 0.62, y: probe.height * 0.48, label: 1 }], box: null, strokes: [] }]],
           }, 300_000);
           const outputPath = join(app.getPath("userData"), "temp", `smoke-${Date.now()}.mov`);
           const rendered = (await engineSupervisor.call("render:run", {
@@ -347,6 +347,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
           summary = listClips().find((clip) => clip.id === clipId);
         }
         record("clip", { proxyState: summary?.proxyState, frameCount: summary?.probe?.frameCount, fps: summary?.probe?.fps });
+        
         if ((process.env.BG_SMOKE_JOB === "1" || process.env.BG_SMOKE_CLICK === "1") && summary?.probe && summary.proxyState === "ready") {
           const probe = summary.probe;
           if (process.env.BG_SMOKE_JOB === "1") await window.webContents.executeJavaScript(
@@ -463,6 +464,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
                   cutoutButton?.click();
                   await new Promise((resolve) => setTimeout(resolve, 1500));
                   const preview = canvases.find((item) => item !== canvas);
+                  await new Promise((resolve) => setTimeout(resolve, 800));
                   let previewPixels = 0;
                   if (preview && preview.width > 0) {
                     try {
@@ -480,6 +482,34 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
             })()`,
           )) as Record<string, unknown>;
           record("uiClick", click);
+        }
+        if (process.env.BG_SMOKE_EXPORT_CLICK === "1" && summary?.proxyState === "ready") {
+          const exported = (await window.webContents.executeJavaScript(
+            `(async () => {
+              const call = async (channel, input) => {
+                const result = await window.api.invoke(channel, input);
+                if (!result.ok) throw new Error(channel + ": " + result.error.message);
+                return result.data;
+              };
+              const before = (await call("jobs:list", {})).jobs.map((item) => item.id);
+              const button = [...document.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Export video");
+              if (!button) return { clicked: false, reason: "no export button", text: document.body.innerText.slice(-400) };
+              if (button.disabled) return { clicked: false, reason: "export disabled", text: document.body.innerText.slice(-400) };
+              button.click();
+              const deadline = Date.now() + 240000;
+              while (Date.now() < deadline) {
+                const list = await call("jobs:list", {});
+                const current = list.jobs.find((item) => !before.includes(item.id) && item.clipId === ${JSON.stringify(clipId)});
+                if (current && (current.state === "done" || current.state === "failed" || current.state === "canceled")) {
+                  const outputs = await call("outputs:list", { jobId: current.id });
+                  return { clicked: true, state: current.state, error: current.error, outputs: outputs.outputs, text: document.body.innerText.slice(-400) };
+                }
+                await new Promise((resolve) => setTimeout(resolve, 500));
+              }
+              return { clicked: true, state: "timeout", text: document.body.innerText.slice(-400) };
+            })()`,
+          )) as Record<string, unknown>;
+          record("exportClick", exported);
         }
         if (summary?.probe && summary.proxyState === "ready") {
           const proxyPath = join(app.getPath("userData"), "cache", "proxies", `${clipId}.mp4`);

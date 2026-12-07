@@ -33,7 +33,7 @@ describe("matting integration", () => {
     }
   });
 
-  it("runs fast tier and handles matting failure fallback cleanly", async () => {
+  it("skips the model below best tier and handles matting failure fallback cleanly", async () => {
     const modelsRoot = join(process.cwd(), "resources", "models");
     const manager = new InferenceManager({ idleTimeoutMs: 0 });
     const service = new MattingService(manager, modelsRoot, "balanced");
@@ -47,7 +47,7 @@ describe("matting integration", () => {
     console.log("MATTING_FAST_MS", fastRes.mattingMs.toFixed(2));
 
     const brokenService = new MattingService(manager, join(process.cwd(), "nonexistent-models"), "balanced");
-    const fallbackRes = await brokenService.refineRoi(rgb, width, height, maskRes, { ...DEFAULT_REFINE_SETTINGS, tier: "balanced" });
+    const fallbackRes = await brokenService.refineRoi(rgb, width, height, maskRes, { ...DEFAULT_REFINE_SETTINGS, tier: "best" });
     expect(fallbackRes.tierUsed).toBe("fast");
     expect(fallbackRes.warnings).toBe(1);
   });

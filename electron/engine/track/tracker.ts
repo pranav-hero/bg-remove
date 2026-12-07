@@ -4,7 +4,13 @@ import type { BrushStroke, PromptBox, PromptPoint } from "../../../shared/select
 import type { InferenceManager } from "../infer/manager";
 import type { ResourceMode, TensorData } from "../infer/types";
 import type { MaskCacheStore } from "../masks/store";
-import { quantizeMaskLogits, applyBrushStrokes } from "../seg/decoder";
+import {
+  applyBrushStrokes,
+  applyStrokesToLogits,
+  computeMaskBbox,
+  quantizeMaskLogits,
+  samplePositiveAnchorFromMask,
+} from "../seg/decoder";
 import type { MaskDecoderService } from "../seg/decoder";
 import type { EmbeddingService, FrameEmbeddings } from "../seg/embeddings";
 
@@ -172,20 +178,45 @@ export class VideoTracker {
       let highResLogits: Float32Array;
       let objectScoreLogits: Float32Array;
       let objectPointer: Float32Array;
-      let lowResMask: Uint8Array;
+      let highResMask: Uint8Array;
+      const maskWidth = 512;
+      const maskHeight = 512;
       let bbox: { x: number; y: number; width: number; height: number };
       let score: number;
 
       if (prompt && (prompt.points.length > 0 || prompt.box)) {
+        let conditioned: TensorData | undefined;
+        let points = prompt.points;
+        if (bank.length > 0 && !prompt.box) {
+          conditioned = await this.conditionFeatures(modelId, embRes.embeddings, bank, frame);
+          if (!points.some((pt) => pt.label === 1)) {
+            const baseDecoded = await this.decoder.decodeFromEmbeddings(embRes.embeddings, {
+              points: [],
+              sourceWidth: options.sourceWidth,
+              sourceHeight: options.sourceHeight,
+              conditionedFeats: conditioned,
+            });
+            const anchor = samplePositiveAnchorFromMask(
+              baseDecoded.candidates[0]!.mask,
+              512,
+              512,
+              options.sourceWidth,
+              options.sourceHeight,
+              points,
+            );
+            if (anchor) points = [anchor, ...points];
+          }
+        }
         const decoded = await this.decoder.decodeFromEmbeddings(embRes.embeddings, {
-          points: prompt.points,
+          points,
           box: prompt.box,
           strokes: prompt.strokes,
           sourceWidth: options.sourceWidth,
           sourceHeight: options.sourceHeight,
+          conditionedFeats: conditioned,
         });
         const best = decoded.candidates[decoded.bestIndex]!;
-        lowResMask = best.mask;
+        highResMask = best.mask;
         bbox = best.bbox;
         score = best.score;
         highResLogits = decoded.highResLogits;
@@ -203,29 +234,51 @@ export class VideoTracker {
             input_labels: { dtype: "int32", dims: [1, 1, 1], data: new Int32Array([-1]) },
           },
         );
-        const q = quantizeMaskLogits(mdOut.low_res_mask!.data as Float32Array, 256, 256);
+        highResLogits = new Float32Array(mdOut.high_res_mask!.data as Float32Array);
+        const q = quantizeMaskLogits(highResLogits, 512, 512);
         if (prompt?.strokes && prompt.strokes.length > 0) {
-          applyBrushStrokes(q.mask, 256, 256, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          applyBrushStrokes(q.mask, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          applyStrokesToLogits(highResLogits, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          q.bbox = computeMaskBbox(q.mask, 512, 512);
         }
-        lowResMask = q.mask;
+        highResMask = q.mask;
         bbox = q.bbox;
         score = Number((mdOut.iou?.data as Float32Array | undefined)?.[0] ?? 0);
-        highResLogits = new Float32Array(mdOut.high_res_mask!.data as Float32Array);
         objectScoreLogits = new Float32Array((mdOut.object_score_logits?.data as Float32Array | undefined) ?? [0]);
         objectPointer = new Float32Array((mdOut.object_pointer?.data as Float32Array | undefined) ?? []);
       } else {
         const existing = this.maskStore.read(options.clipId, options.objectId, frame);
         if (existing) {
           const rebuilt = new Float32Array(512 * 512);
+          const scaleX = existing.width / 512;
+          const scaleY = existing.height / 512;
           for (let y = 0; y < 512; y += 1) {
+            const sy = Math.min(existing.height - 1, Math.floor(y * scaleY));
             for (let x = 0; x < 512; x += 1) {
-              const v = existing.mask[Math.floor(y / 2) * 256 + Math.floor(x / 2)] ?? 0;
+              const sx = Math.min(existing.width - 1, Math.floor(x * scaleX));
+              const v = existing.mask[sy * existing.width + sx] ?? 0;
               rebuilt[y * 512 + x] = v >= 128 ? 6 : -6;
             }
           }
+          if (prompt?.strokes && prompt.strokes.length > 0) {
+            applyStrokesToLogits(rebuilt, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
+          }
           const mem = await this.encodeMemory(modelId, embRes.embeddings, rebuilt, new Float32Array([6]), true);
           bank.push({ frame, tokens: mem.tokens, pos: mem.pos, pointer: new Float32Array(256), prompted: true });
+          inferMsTotal += ((embRes as { encodeMs?: number }).encodeMs ?? 0) + (performance.now() - tInfer0);
           completed += 1;
+          const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
+          const fps = completed / elapsedSec;
+          const etaSec = (total - completed) / Math.max(0.01, fps);
+          const totalMs = performance.now() - startedAt;
+          options.onProgress?.({
+            frame,
+            completed,
+            total,
+            fps,
+            etaSec,
+            inferenceIdlePct: Math.max(0, ((totalMs - inferMsTotal) / Math.max(1, totalMs)) * 100),
+          });
           continue;
         }
         throw new AppError("E_VALIDATION", `no prompt or cached mask at start frame ${frame}`, false);
@@ -238,18 +291,18 @@ export class VideoTracker {
         const dropIndex = firstPrompted === 0 ? 1 : 0;
         bank.splice(dropIndex, 1);
       }
-      inferMsTotal += performance.now() - tInfer0;
+      inferMsTotal += ((embRes as { encodeMs?: number }).encodeMs ?? 0) + (performance.now() - tInfer0);
 
       this.maskStore.write(options.clipId, options.objectId, {
         frame,
-        width: 256,
-        height: 256,
+        width: maskWidth,
+        height: maskHeight,
         bbox,
         score,
         state: prompt ? "prompted" : "tracked",
         modelId,
         promptHash: options.promptHash,
-        mask: lowResMask,
+        mask: highResMask,
         brushStrokes: prompt?.strokes,
         sourceWidth: options.sourceWidth,
         sourceHeight: options.sourceHeight,

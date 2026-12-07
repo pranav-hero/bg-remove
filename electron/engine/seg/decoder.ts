@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { AppError } from "../../../shared/app-error";
-import { letterboxRect, sourceToModel } from "../../../shared/geometry";
+import { letterboxRect, modelToSource, sourceToModel } from "../../../shared/geometry";
 import type { BrushStroke, MaskBbox, MaskCandidate, PromptBox, PromptPoint } from "../../../shared/selection";
 import type { InferenceManager } from "../infer/manager";
 import type { ResourceMode, TensorData } from "../infer/types";
@@ -17,6 +17,27 @@ export interface DecodeResult {
 
 function sigmoid(x: number): number {
   return 1 / (1 + Math.exp(-x));
+}
+
+export function computeMaskBbox(mask: Uint8Array, width: number, height: number): MaskBbox {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      if ((mask[row + x] ?? 0) >= 128) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return maxX >= minX && maxY >= minY
+    ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+    : { x: 0, y: 0, width: 0, height: 0 };
 }
 
 export function quantizeMaskLogits(logits: Float32Array, width: number, height: number): { mask: Uint8Array; bbox: MaskBbox } {
@@ -86,12 +107,97 @@ export function applyBrushStrokes(
   }
 }
 
+export function applyStrokesToLogits(
+  logits: Float32Array,
+  maskWidth: number,
+  maskHeight: number,
+  strokes: BrushStroke[],
+  sourceWidth: number,
+  sourceHeight: number,
+  modelSize = 512,
+): void {
+  if (strokes.length === 0) return;
+  const box = letterboxRect(sourceWidth, sourceHeight, modelSize);
+  const scaleToMaskX = maskWidth / modelSize;
+  const scaleToMaskY = maskHeight / modelSize;
+  const radiusScale = (box.width / sourceWidth) * scaleToMaskX;
+
+  for (const stroke of strokes) {
+    const value = stroke.mode === "add" ? 6 : -6;
+    const r = Math.max(1, Math.round(stroke.radiusPx * radiusScale));
+    const r2 = r * r;
+    for (const pt of stroke.points) {
+      const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
+      const cx = Math.round(mp.x * scaleToMaskX);
+      const cy = Math.round(mp.y * scaleToMaskY);
+      const y0 = Math.max(0, cy - r);
+      const y1 = Math.min(maskHeight - 1, cy + r);
+      const x0 = Math.max(0, cx - r);
+      const x1 = Math.min(maskWidth - 1, cx + r);
+      for (let y = y0; y <= y1; y += 1) {
+        const dy = y - cy;
+        for (let x = x0; x <= x1; x += 1) {
+          const dx = x - cx;
+          if (dx * dx + dy * dy <= r2) {
+            logits[y * maskWidth + x] = value;
+          }
+        }
+      }
+    }
+  }
+}
+
+export function samplePositiveAnchorFromMask(
+  mask: Uint8Array,
+  maskWidth: number,
+  maskHeight: number,
+  sourceWidth: number,
+  sourceHeight: number,
+  excludePoints: PromptPoint[] = [],
+  modelSize = 512,
+): PromptPoint | null {
+  const negModel = excludePoints
+    .filter((pt) => pt.label === 0)
+    .map((pt) => sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize));
+  let bestX = -1;
+  let bestY = -1;
+  let bestScore = -1;
+  const step = Math.max(1, Math.floor(Math.min(maskWidth, maskHeight) / 64));
+  for (let y = 0; y < maskHeight; y += step) {
+    for (let x = 0; x < maskWidth; x += step) {
+      if ((mask[y * maskWidth + x] ?? 0) < 200) continue;
+      const mx = ((x + 0.5) * modelSize) / maskWidth;
+      const my = ((y + 0.5) * modelSize) / maskHeight;
+      let minDist = Number.POSITIVE_INFINITY;
+      for (const neg of negModel) {
+        const dx = mx - neg.x;
+        const dy = my - neg.y;
+        const d = dx * dx + dy * dy;
+        if (d < minDist) minDist = d;
+      }
+      if (minDist > bestScore) {
+        bestScore = minDist;
+        bestX = mx;
+        bestY = my;
+      }
+    }
+  }
+  if (bestX < 0 || bestY < 0) return null;
+  const src = modelToSource(bestX, bestY, sourceWidth, sourceHeight, modelSize);
+  return {
+    x: Math.max(0, Math.min(sourceWidth, src.x)),
+    y: Math.max(0, Math.min(sourceHeight, src.y)),
+    label: 1,
+  };
+}
+
 export function buildPromptTensors(
   points: PromptPoint[],
   box: PromptBox | null | undefined,
   sourceWidth: number,
   sourceHeight: number,
   modelSize = 512,
+  allowEmpty = false,
 ): { inputPoints: Float32Array; inputLabels: Int32Array; count: number } {
   const coords: number[] = [];
   const labels: number[] = [];
@@ -107,7 +213,12 @@ export function buildPromptTensors(
     labels.push(pt.label);
   }
   if (labels.length === 0) {
-    throw new AppError("E_VALIDATION", "at least one point or box is required", false);
+    if (!allowEmpty) throw new AppError("E_VALIDATION", "at least one point or box is required", false);
+    return {
+      inputPoints: new Float32Array([0, 0]),
+      inputLabels: new Int32Array([-1]),
+      count: 1,
+    };
   }
   return {
     inputPoints: new Float32Array(coords),
@@ -144,6 +255,7 @@ export class MaskDecoderService {
       options.sourceWidth,
       options.sourceHeight,
       512,
+      Boolean(options.conditionedFeats),
     );
     const modelPath = join(this.modelsRoot, emb.modelId, "mask_decoder.onnx");
     const out = await this.manager.run(
@@ -157,18 +269,21 @@ export class MaskDecoderService {
       },
     );
 
-    const lowRes = out.low_res_mask!.data as Float32Array;
-    const highRes = out.high_res_mask!.data as Float32Array;
+    const highResLogits = new Float32Array(out.high_res_mask!.data as Float32Array);
     const score = Number((out.iou?.data as Float32Array | undefined)?.[0] ?? 0);
-    const { mask, bbox } = quantizeMaskLogits(lowRes, 256, 256);
+    const quantized = quantizeMaskLogits(highResLogits, 512, 512);
+    const mask = quantized.mask;
+    let bbox = quantized.bbox;
     if (options.strokes && options.strokes.length > 0) {
-      applyBrushStrokes(mask, 256, 256, options.strokes, options.sourceWidth, options.sourceHeight, 512);
+      applyBrushStrokes(mask, 512, 512, options.strokes, options.sourceWidth, options.sourceHeight, 512);
+      applyStrokesToLogits(highResLogits, 512, 512, options.strokes, options.sourceWidth, options.sourceHeight, 512);
+      bbox = computeMaskBbox(mask, 512, 512);
     }
 
     return {
-      candidates: [{ mask, width: 256, height: 256, score, bbox }],
+      candidates: [{ mask, width: 512, height: 512, score, bbox }],
       bestIndex: 0,
-      highResLogits: new Float32Array(highRes),
+      highResLogits,
       objectScoreLogits: new Float32Array((out.object_score_logits?.data as Float32Array | undefined) ?? [0]),
       objectPointer: new Float32Array((out.object_pointer?.data as Float32Array | undefined) ?? []),
       decodeMs: performance.now() - t0,

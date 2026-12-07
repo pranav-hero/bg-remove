@@ -20,6 +20,8 @@ export interface RefinePreviewData {
   frame: number;
   roi: { x: number; y: number; width: number; height: number };
   alpha: Float32Array;
+  spaceWidth?: number;
+  spaceHeight?: number;
 }
 
 interface RefineState {

@@ -64,9 +64,33 @@ export function useBootstrap(): void {
     if (payload.status !== "running") resetEnginePort(payload.status);
     setEngineStatus(payload.status);
   });
+  useIpcEvent("engine:event", (payload) => {
+    if (payload.method !== "track:progress" || !payload.params || typeof payload.params !== "object") return;
+    const data = payload.params as {
+      clipId?: string;
+      objectId?: string;
+      completed?: number;
+      total?: number;
+      etaMs?: number;
+      fps?: number;
+    };
+    if (data.clipId && data.clipId !== useAppStore.getState().selectedId) return;
+    if (!data.objectId) return;
+    useObjectsStore.getState().setTracking({
+      objectId: data.objectId,
+      completed: Number(data.completed ?? 0),
+      total: Math.max(1, Number(data.total ?? 1)),
+      etaMs: Number(data.etaMs ?? 0),
+      fps: Number(data.fps ?? 0),
+    });
+  });
   useIpcEvent("app:settings-changed", () => {
     void request("settings:get", {})
-      .then((settings) => setSettings(settings as Settings))
+      .then((settings) => {
+        const next = settings as Settings;
+        setSettings(next);
+        useRefineStore.getState().hydrate(next);
+      })
       .catch(() => undefined);
   });
 }

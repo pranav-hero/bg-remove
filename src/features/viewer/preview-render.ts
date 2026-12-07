@@ -2,7 +2,6 @@ import type { BackgroundSource } from "@shared/background";
 import { letterboxRect } from "@shared/geometry";
 import type { MaskCandidate } from "@shared/selection";
 import type { DisplayMode } from "@/lib/store";
-import { drawMaskMatte } from "./mask-overlay";
 
 export interface PreviewMask {
   candidate: MaskCandidate;
@@ -12,6 +11,8 @@ export interface PreviewMask {
 export interface RefinedPreview {
   roi: { x: number; y: number; width: number; height: number };
   alpha: Float32Array;
+  spaceWidth?: number;
+  spaceHeight?: number;
 }
 
 export interface PreviewInput {
@@ -29,83 +30,139 @@ export interface PreviewInput {
   refined: RefinedPreview | null;
 }
 
-function alphaCanvasAt(sourceWidth: number, sourceHeight: number): HTMLCanvasElement {
-  const width = 512;
-  const height = Math.max(1, Math.round((512 * sourceHeight) / sourceWidth));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
+interface CanvasSurface {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
 }
 
-function paintRefined(context: CanvasRenderingContext2D, refined: RefinedPreview, sourceWidth: number, sourceHeight: number): void {
+let alphaSurface: CanvasSurface | null = null;
+let maskSurface: (CanvasSurface & { image: ImageData }) | null = null;
+let refinedSurface: (CanvasSurface & { image: ImageData }) | null = null;
+let frameSurface: CanvasSurface | null = null;
+
+function ensureSurface(current: CanvasSurface | null, width: number, height: number): CanvasSurface | null {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  if (current && current.canvas.width === w && current.canvas.height === h) {
+    return current;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  return { canvas, context };
+}
+
+function ensureImageSurface(
+  current: (CanvasSurface & { image: ImageData }) | null,
+  width: number,
+  height: number,
+): (CanvasSurface & { image: ImageData }) | null {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  if (current && current.canvas.width === w && current.canvas.height === h) {
+    current.image.data.fill(0);
+    return current;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const image = context.createImageData(w, h);
+  return { canvas, context, image };
+}
+
+function paintRefined(
+  context: CanvasRenderingContext2D,
+  refined: RefinedPreview,
+  sourceWidth: number,
+  sourceHeight: number,
+  alphaWidth: number,
+  alphaHeight: number,
+): void {
   const { roi, alpha } = refined;
   if (roi.width <= 0 || roi.height <= 0 || alpha.length < roi.width * roi.height) return;
-  const source = document.createElement("canvas");
-  source.width = roi.width;
-  source.height = roi.height;
-  const sourceContext = source.getContext("2d");
-  if (!sourceContext) return;
-  const image = sourceContext.createImageData(roi.width, roi.height);
-  for (let index = 0; index < roi.width * roi.height; index += 1) {
+  refinedSurface = ensureImageSurface(refinedSurface, roi.width, roi.height);
+  if (!refinedSurface) return;
+  const data = refinedSurface.image.data;
+  const count = roi.width * roi.height;
+  for (let index = 0; index < count; index += 1) {
     const value = Math.max(0, Math.min(255, Math.round((alpha[index] ?? 0) * 255)));
+    if (value === 0) continue;
     const pixel = index * 4;
-    image.data[pixel] = 255;
-    image.data[pixel + 1] = 255;
-    image.data[pixel + 2] = 255;
-    image.data[pixel + 3] = value;
+    data[pixel] = 255;
+    data[pixel + 1] = 255;
+    data[pixel + 2] = 255;
+    data[pixel + 3] = value;
   }
-  sourceContext.putImageData(image, 0, 0);
+  refinedSurface.context.putImageData(refinedSurface.image, 0, 0);
+  const sw = refined.spaceWidth ?? sourceWidth;
+  const sh = refined.spaceHeight ?? sourceHeight;
+  const dx = (roi.x / Math.max(1, sw)) * alphaWidth;
+  const dy = (roi.y / Math.max(1, sh)) * alphaHeight;
+  const dw = (roi.width / Math.max(1, sw)) * alphaWidth;
+  const dh = (roi.height / Math.max(1, sh)) * alphaHeight;
   context.save();
   context.imageSmoothingEnabled = true;
-  context.drawImage(source, roi.x, roi.y, roi.width, roi.height, 0, 0, sourceWidth, sourceHeight);
+  context.clearRect(dx, dy, dw, dh);
+  context.drawImage(refinedSurface.canvas, 0, 0, roi.width, roi.height, dx, dy, dw, dh);
   context.restore();
 }
 
-function buildAlpha(sourceWidth: number, sourceHeight: number, masks: PreviewMask[], refined: RefinedPreview | null): HTMLCanvasElement {
-  const alpha = alphaCanvasAt(sourceWidth, sourceHeight);
-  const context = alpha.getContext("2d");
-  if (!context) return alpha;
+function buildAlpha(
+  sourceWidth: number,
+  sourceHeight: number,
+  masks: PreviewMask[],
+  refined: RefinedPreview | null,
+): HTMLCanvasElement | null {
+  const width = 512;
+  const height = Math.max(1, Math.round((512 * sourceHeight) / Math.max(1, sourceWidth)));
+  alphaSurface = ensureSurface(alphaSurface, width, height);
+  if (!alphaSurface) return null;
+  const { canvas: alpha, context } = alphaSurface;
+  context.clearRect(0, 0, width, height);
   const box = letterboxRect(sourceWidth, sourceHeight, 512);
   for (const item of masks) {
-    const scale = item.candidate.width / 512;
-    const offscreen = document.createElement("canvas");
-    offscreen.width = item.candidate.width;
-    offscreen.height = item.candidate.height;
-    const offContext = offscreen.getContext("2d");
-    if (!offContext) continue;
-    const image = offContext.createImageData(item.candidate.width, item.candidate.height);
-    for (let index = 0; index < item.candidate.mask.length; index += 1) {
-      const value = item.candidate.mask[index] ?? 0;
+    const mw = item.candidate.width;
+    const mh = item.candidate.height;
+    maskSurface = ensureImageSurface(maskSurface, mw, mh);
+    if (!maskSurface) continue;
+    const data = maskSurface.image.data;
+    const mask = item.candidate.mask;
+    for (let index = 0; index < mask.length; index += 1) {
+      const value = mask[index] ?? 0;
       if (value === 0) continue;
       const pixel = index * 4;
-      image.data[pixel] = 255;
-      image.data[pixel + 1] = 255;
-      image.data[pixel + 2] = 255;
-      image.data[pixel + 3] = value;
+      data[pixel] = 255;
+      data[pixel + 1] = 255;
+      data[pixel + 2] = 255;
+      data[pixel + 3] = value;
     }
-    offContext.putImageData(image, 0, 0);
+    maskSurface.context.putImageData(maskSurface.image, 0, 0);
+    const scale = mw / 512;
     context.drawImage(
-      offscreen,
+      maskSurface.canvas,
       box.x * scale,
       box.y * scale,
       box.width * scale,
       box.height * scale,
       0,
       0,
-      alpha.width,
-      alpha.height,
+      width,
+      height,
     );
   }
-  if (refined) paintRefined(context, refined, alpha.width, alpha.height);
+  if (refined) paintRefined(context, refined, sourceWidth, sourceHeight, width, height);
   return alpha;
 }
 
 function paintChecker(context: CanvasRenderingContext2D, width: number, height: number): void {
-  context.fillStyle = "#1b1b1b";
+  context.fillStyle = "#141416";
   context.fillRect(0, 0, width, height);
   const size = 10;
-  context.fillStyle = "#2b2b2b";
+  context.fillStyle = "#1f1f23";
   for (let y = 0; y < height; y += size) {
     for (let x = 0; x < width; x += size) {
       if (((x / size) | 0) % 2 === ((y / size) | 0) % 2) context.fillRect(x, y, size, size);
@@ -129,8 +186,6 @@ export function paintPreview(input: PreviewInput): void {
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
-    canvas.style.width = `${drawWidth}px`;
-    canvas.style.height = `${drawHeight}px`;
   }
   canvas.style.left = video.style.left;
   canvas.style.top = video.style.top;
@@ -138,24 +193,24 @@ export function paintPreview(input: PreviewInput): void {
   canvas.style.height = video.style.height;
   const context = canvas.getContext("2d");
   if (!context) return;
-  context.setTransform(dpr, 0, 0, dpr, 0, 0);
-  context.clearRect(0, 0, drawWidth, drawHeight);
 
-  if (mode === "matte" || mode === "mask") {
-    context.fillStyle = "#000000";
-    context.fillRect(0, 0, drawWidth, drawHeight);
-    for (const item of input.masks) {
-      drawMaskMatte(context, item.candidate, drawWidth, drawHeight, sourceWidth, sourceHeight, mode === "matte" ? "#ffffff" : item.color);
-    }
+  if (mode === "mask") {
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, drawWidth, drawHeight);
     return;
   }
 
+  if (video.readyState < 2) return;
+
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  context.clearRect(0, 0, drawWidth, drawHeight);
+
   const alpha = buildAlpha(sourceWidth, sourceHeight, input.masks, input.refined);
-  const frame = document.createElement("canvas");
-  frame.width = targetW;
-  frame.height = targetH;
-  const frameContext = frame.getContext("2d");
-  if (!frameContext) return;
+  frameSurface = ensureSurface(frameSurface, targetW, targetH);
+  if (!frameSurface || !alpha) return;
+  const frameContext = frameSurface.context;
+  frameContext.clearRect(0, 0, targetW, targetH);
+  frameContext.globalCompositeOperation = "source-over";
   frameContext.drawImage(video, 0, 0, targetW, targetH);
   frameContext.globalCompositeOperation = "destination-in";
   frameContext.drawImage(alpha, 0, 0, targetW, targetH);
@@ -169,5 +224,5 @@ export function paintPreview(input: PreviewInput): void {
   } else {
     paintChecker(context, drawWidth, drawHeight);
   }
-  context.drawImage(frame, 0, 0, drawWidth, drawHeight);
+  context.drawImage(frameSurface.canvas, 0, 0, drawWidth, drawHeight);
 }

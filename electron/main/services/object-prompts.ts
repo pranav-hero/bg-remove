@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { StoredObject } from "./object-repository";
 
 export interface PromptBundle {
@@ -7,6 +8,13 @@ export interface PromptBundle {
 }
 
 export type PromptsByFrame = Array<[number, PromptBundle]>;
+
+export function maskSignature(objects: StoredObject[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(objects.map((object) => ({ id: object.id, prompts: object.prompts }))))
+    .digest("hex")
+    .slice(0, 16);
+}
 
 export function promptsByFrame(object: StoredObject): PromptsByFrame {
   const byFrame = new Map<number, PromptBundle>();

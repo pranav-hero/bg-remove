@@ -9,10 +9,9 @@ export function makeSolidBackgroundRgb(
   const [r8, g8, b8] = parseHexRgb(hex);
   const len = width * height;
   if (bitDepth > 8) {
-    const scale = ((1 << bitDepth) - 1) / 255;
-    const r = Math.round(r8 * scale);
-    const g = Math.round(g8 * scale);
-    const b = Math.round(b8 * scale);
+    const r = r8 * 257;
+    const g = g8 * 257;
+    const b = b8 * 257;
     const out = new Uint16Array(len * 3);
     for (let i = 0; i < len * 3; i += 3) {
       out[i] = r;
@@ -39,8 +38,9 @@ export function compositeStraightAlpha(
   bitDepth = 8,
 ): Uint8Array | Uint16Array {
   const len = width * height;
-  const out = bitDepth > 8 ? new Uint16Array(len * 3) : new Uint8Array(len * 3);
-  const maxVal = bitDepth > 8 ? (1 << bitDepth) - 1 : 255;
+  const isWide = fgRgb instanceof Uint16Array || bitDepth > 8;
+  const out = isWide ? new Uint16Array(len * 3) : new Uint8Array(len * 3);
+  const maxVal = isWide ? 65535 : 255;
 
   for (let i = 0; i < len; i += 1) {
     const a = alpha[i]!;
@@ -72,30 +72,53 @@ export function packStraightRgbaBuffer(
   reuseBuf?: Buffer,
 ): Buffer {
   const len = width * height;
+  const srcWide = fgRgb instanceof Uint16Array;
   if (bitDepth > 8) {
     const need = len * 8;
     const buf = reuseBuf && reuseBuf.byteLength >= need ? reuseBuf : Buffer.allocUnsafe(need);
-    const shift = bitDepth < 16 ? 16 - bitDepth : 0;
-    for (let i = 0; i < len; i += 1) {
-      const p = i * 3;
-      const q = i * 8;
-      const a16 = Math.max(0, Math.min(65535, Math.round(alpha[i]! * 65535)));
-      buf.writeUInt16LE(Math.min(65535, (fgRgb[p]! << shift) & 0xffff), q);
-      buf.writeUInt16LE(Math.min(65535, (fgRgb[p + 1]! << shift) & 0xffff), q + 2);
-      buf.writeUInt16LE(Math.min(65535, (fgRgb[p + 2]! << shift) & 0xffff), q + 4);
-      buf.writeUInt16LE(a16, q + 6);
+    if (srcWide) {
+      for (let i = 0; i < len; i += 1) {
+        const p = i * 3;
+        const q = i * 8;
+        const a16 = Math.max(0, Math.min(65535, Math.round(alpha[i]! * 65535)));
+        buf.writeUInt16LE(Math.min(65535, fgRgb[p]!), q);
+        buf.writeUInt16LE(Math.min(65535, fgRgb[p + 1]!), q + 2);
+        buf.writeUInt16LE(Math.min(65535, fgRgb[p + 2]!), q + 4);
+        buf.writeUInt16LE(a16, q + 6);
+      }
+    } else {
+      for (let i = 0; i < len; i += 1) {
+        const p = i * 3;
+        const q = i * 8;
+        const a16 = Math.max(0, Math.min(65535, Math.round(alpha[i]! * 65535)));
+        buf.writeUInt16LE(fgRgb[p]! * 257, q);
+        buf.writeUInt16LE(fgRgb[p + 1]! * 257, q + 2);
+        buf.writeUInt16LE(fgRgb[p + 2]! * 257, q + 4);
+        buf.writeUInt16LE(a16, q + 6);
+      }
     }
     return buf.subarray(0, need);
   }
   const need = len * 4;
   const buf = reuseBuf && reuseBuf.byteLength >= need ? reuseBuf : Buffer.allocUnsafe(need);
-  for (let i = 0; i < len; i += 1) {
-    const p = i * 3;
-    const q = i * 4;
-    buf[q] = fgRgb[p]!;
-    buf[q + 1] = fgRgb[p + 1]!;
-    buf[q + 2] = fgRgb[p + 2]!;
-    buf[q + 3] = Math.max(0, Math.min(255, Math.round(alpha[i]! * 255)));
+  if (srcWide) {
+    for (let i = 0; i < len; i += 1) {
+      const p = i * 3;
+      const q = i * 4;
+      buf[q] = Math.min(255, fgRgb[p]! >> 8);
+      buf[q + 1] = Math.min(255, fgRgb[p + 1]! >> 8);
+      buf[q + 2] = Math.min(255, fgRgb[p + 2]! >> 8);
+      buf[q + 3] = Math.max(0, Math.min(255, Math.round(alpha[i]! * 255)));
+    }
+  } else {
+    for (let i = 0; i < len; i += 1) {
+      const p = i * 3;
+      const q = i * 4;
+      buf[q] = fgRgb[p]!;
+      buf[q + 1] = fgRgb[p + 1]!;
+      buf[q + 2] = fgRgb[p + 2]!;
+      buf[q + 3] = Math.max(0, Math.min(255, Math.round(alpha[i]! * 255)));
+    }
   }
   return buf.subarray(0, need);
 }

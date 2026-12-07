@@ -60,6 +60,13 @@ export async function checkDiskSpace(targetPath: string, requiredBytes: number):
   }
 }
 
+function validColorTag(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed === "unknown" || trimmed === "unspecified" || trimmed === "reserved") return null;
+  return value.trim();
+}
+
 function buildProresArgs(options: ProresEncodeOptions, tempPath: string): string[] {
   const inputFmt = options.bitDepth > 8 ? "rgba64le" : "rgba";
   const rate = `${options.fps.num}/${options.fps.den}`;
@@ -93,9 +100,12 @@ function buildProresArgs(options: ProresEncodeOptions, tempPath: string): string
   ];
   if (options.threads && options.threads > 0) args.push("-threads", String(options.threads));
   if (options.timecode) args.push("-timecode", options.timecode);
-  if (options.colorPrimaries) args.push("-color_primaries", options.colorPrimaries);
-  if (options.colorTransfer) args.push("-color_trc", options.colorTransfer);
-  if (options.colorMatrix) args.push("-colorspace", options.colorMatrix);
+  const primaries = validColorTag(options.colorPrimaries);
+  const transfer = validColorTag(options.colorTransfer);
+  const matrix = validColorTag(options.colorMatrix);
+  if (primaries) args.push("-color_primaries", primaries);
+  if (transfer) args.push("-color_trc", transfer);
+  if (matrix) args.push("-colorspace", matrix);
   args.push("-f", "mov", tempPath);
   return args;
 }
@@ -241,36 +251,56 @@ export async function createProresSession(options: ProresEncodeOptions): Promise
   return { writeFrame, finish, abort, tempPath, outputPath: options.outputPath };
 }
 
+function parseRate(raw: string | undefined): { num: number; den: number } {
+  if (!raw) return { num: 24, den: 1 };
+  const [n, d] = raw.split("/").map(Number);
+  if (!n || !d || !Number.isFinite(n) || !Number.isFinite(d)) return { num: 24, den: 1 };
+  return { num: n, den: d };
+}
+
 export async function verifyProresOutput(
   binaries: { ffmpeg: string; ffprobe: string },
   outputPath: string,
   expected: { frameCount: number; width: number; height: number; timecode?: string | null },
 ): Promise<ProresVerifyResult> {
-  const probe = await runBinary(binaries.ffprobe, {
-    args: ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-count_frames", outputPath],
-    timeoutMs: 60_000,
-  });
-  const parsed = JSON.parse(probe.stdout) as {
+  type ProbeOut = {
     streams?: Array<{
       codec_type?: string;
       codec_name?: string;
       width?: number;
       height?: number;
       pix_fmt?: string;
+      r_frame_rate?: string;
       nb_read_frames?: string;
       nb_frames?: string;
       tags?: Record<string, string>;
     }>;
     format?: { tags?: Record<string, string> };
   };
-  const video = parsed.streams?.find((stream) => stream.codec_type === "video");
+  let probe = await runBinary(binaries.ffprobe, {
+    args: ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", outputPath],
+    timeoutMs: 30_000,
+  });
+  let parsed = JSON.parse(probe.stdout) as ProbeOut;
+  let video = parsed.streams?.find((stream) => stream.codec_type === "video");
   if (!video) throw new AppError("E_ENCODER", "output missing video stream", false);
-  const frameCount = Number(video.nb_read_frames ?? video.nb_frames ?? 0);
+  let frameCount = Number(video.nb_frames ?? 0);
+  if (!Number.isFinite(frameCount) || frameCount <= 0) {
+    probe = await runBinary(binaries.ffprobe, {
+      args: ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-count_frames", outputPath],
+      timeoutMs: 120_000,
+    });
+    parsed = JSON.parse(probe.stdout) as ProbeOut;
+    video = parsed.streams?.find((stream) => stream.codec_type === "video");
+    if (!video) throw new AppError("E_ENCODER", "output missing video stream", false);
+    frameCount = Number(video.nb_read_frames ?? video.nb_frames ?? 0);
+  }
   const width = Number(video.width ?? 0);
   const height = Number(video.height ?? 0);
   const pixFmt = video.pix_fmt ?? "";
   const hasAlpha = pixFmt.includes("a");
   const timecode = video.tags?.timecode ?? parsed.format?.tags?.timecode ?? null;
+  const rate = parseRate(video.r_frame_rate);
 
   if (frameCount !== expected.frameCount) {
     throw new AppError("E_ENCODER", `frame count ${frameCount} != expected ${expected.frameCount}`, false);
@@ -286,21 +316,29 @@ export async function verifyProresOutput(
   const indices = [...new Set([0, Math.floor(frameCount / 2), Math.max(0, frameCount - 1)])];
   const sampledAlpha: Array<{ frame: number; min: number; max: number }> = [];
   for (const index of indices) {
-    const { buffer } = await runBinaryBuffer(binaries.ffmpeg, [
-      "-v",
-      "error",
-      "-i",
-      outputPath,
-      "-vf",
-      `select=eq(n\\,${index})`,
-      "-frames:v",
-      "1",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgba",
-      "pipe:1",
-    ]);
+    const seekSec = Math.max(0, (index * rate.den) / rate.num - 0.0005);
+    const args =
+      index === 0
+        ? ["-v", "error", "-i", outputPath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
+        : ["-v", "error", "-ss", seekSec.toFixed(6), "-i", outputPath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"];
+    let { buffer } = await runBinaryBuffer(binaries.ffmpeg, args);
+    if (buffer.length === 0) {
+      ({ buffer } = await runBinaryBuffer(binaries.ffmpeg, [
+        "-v",
+        "error",
+        "-i",
+        outputPath,
+        "-vf",
+        `select=eq(n\\,${index})`,
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "pipe:1",
+      ]));
+    }
     let min = 255;
     let max = 0;
     for (let offset = 3; offset < buffer.length; offset += 4) {

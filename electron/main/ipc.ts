@@ -12,7 +12,7 @@ import { importPaths, listClips, removeClip, retryProxy } from "./services/clips
 import { getMediaBase } from "./services/media-server";
 import { getClip } from "./services/clip-repository";
 import { listClipObjects, saveClipObjects } from "./services/object-repository";
-import { promptsByFrame } from "./services/object-prompts";
+import { maskSignature, promptsByFrame } from "./services/object-prompts";
 import type { StoredObject } from "./services/object-repository";
 import { registerJobRoutes, startJobRuntime } from "./services/job-service";
 import { clearCacheScope, measureTotalCache, purgeObjectMasks } from "./services/cache-manager";
@@ -87,7 +87,12 @@ router.register("clips:choose", contracts["clips:choose"].input, contracts["clip
   const options: Electron.OpenDialogOptions = {
     title: "Import video clips",
     properties: ["openFile", "multiSelections"],
-    filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "mkv", "avi", "webm", "mxf", "prores"] }],
+    filters: [
+      {
+        name: "Video",
+        extensions: ["mp4", "mov", "m4v", "mkv", "avi", "webm", "mxf", "prores", "ts", "mts", "m2ts", "wmv", "flv", "ogv", "3gp", "mpg", "mpeg", "vob"],
+      },
+    ],
   };
   const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
   return { paths: result.canceled ? [] : result.filePaths };
@@ -175,10 +180,13 @@ router.register(
         anchorFrame,
         minFrame: input.minFrame,
         maxFrame: input.maxFrame,
-        promptHash: String(obj.prompts.length),
+        promptHash: maskSignature([obj]),
         promptsByFrame: bundle,
       },
       3_600_000,
+      (values) => {
+        broadcastEvent("engine:event", { method: "track:progress", params: { clipId: input.clipId, objectId: input.objectId, ...values } });
+      },
     )) as { frames: number };
     return { frames: res.frames };
   },

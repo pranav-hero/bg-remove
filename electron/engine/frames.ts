@@ -89,6 +89,8 @@ async function* decode(options: DecoderOptions): AsyncGenerator<PooledFrame> {
   const failed = new Promise<Error>((resolve) => child.once("error", (error) => resolve(error)));
   let delivered = 0;
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  let completedLoop = false;
+  let earlyBreak = false;
 
   try {
     for await (const chunk of child.stdout ?? []) {
@@ -112,15 +114,20 @@ async function* decode(options: DecoderOptions): AsyncGenerator<PooledFrame> {
       }
       if (delivered >= options.count) break;
     }
+    completedLoop = true;
   } finally {
     options.signal?.removeEventListener("abort", abort);
-    if (child.exitCode === null && child.signalCode === null) killProcessTree(child);
+    if (!aborted && !completedLoop) earlyBreak = true;
+    if (child.exitCode === null && child.signalCode === null && (aborted || earlyBreak)) {
+      killProcessTree(child);
+    }
   }
 
   const spawnError = await Promise.race([failed, Promise.resolve(null)]);
   if (spawnError) throw new AppError("E_IO", spawnError.message, false);
   const code = await exited;
   if (aborted) throw new AppError("E_CANCELED", "frame stream canceled", false);
+  if (earlyBreak) return;
   if (code !== 0) {
     throw new AppError("E_ENCODER", `frame stream failed with ${code}: ${stderr.split("\n").slice(-3).join(" ")}`, false);
   }

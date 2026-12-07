@@ -10,8 +10,6 @@ export interface Shortcut {
   allowInInput?: boolean;
 }
 
-export const shortcutGroups = ["Playback", "Selection", "View", "Edit", "App"];
-
 export function useShortcuts(shortcuts: Shortcut[], enabled = true): void {
   useEffect(() => {
     if (!enabled) return;
@@ -42,15 +40,4 @@ export function normalize(event: KeyboardEvent): string {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key.toLowerCase();
   parts.push(key === " " ? "space" : key);
   return parts.join("+");
-}
-
-export function findConflicts(shortcuts: Shortcut[]): string[] {
-  const seen = new Map<string, string>();
-  const conflicts: string[] = [];
-  for (const shortcut of shortcuts) {
-    const existing = seen.get(shortcut.keys);
-    if (existing) conflicts.push(`${shortcut.keys}: ${existing} / ${shortcut.label}`);
-    else seen.set(shortcut.keys, shortcut.label);
-  }
-  return conflicts;
 }
