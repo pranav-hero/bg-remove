@@ -156,4 +156,25 @@ describe.skipIf(!available)("frame streams", () => {
     expect(pool.stats().allocated).toBeLessThanOrEqual(6);
     expect(growth).toBeLessThan(0.05);
   }, 60_000);
+
+  it("streams full-res 4K frames cleanly without buffer thrash", async () => {
+    const fourK = join(process.cwd(), "tests", "fixtures", "counter-4k.mp4");
+    if (!existsSync(fourK)) return;
+    let count = 0;
+    for await (const frame of streamFullResFrames({
+      ffmpeg,
+      input: fourK,
+      start: 0,
+      end: 7,
+      fps: { num: 24, den: 1 },
+      width: 3840,
+      height: 2160,
+      bitDepth: 8,
+    })) {
+      expect(frame.data.length).toBe(3840 * 2160 * 3);
+      count += 1;
+      frame.release();
+    }
+    expect(count).toBe(8);
+  }, 30_000);
 });

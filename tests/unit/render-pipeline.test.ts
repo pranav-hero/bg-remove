@@ -9,6 +9,7 @@ import { MaskCacheStore } from "../../electron/engine/masks/store";
 import { MattingService } from "../../electron/engine/refine/matting";
 import { verifyProresOutput } from "../../electron/engine/encode-prores";
 import { verifySequenceOutput } from "../../electron/engine/encode-formats";
+import { verifyWebmOutput } from "../../electron/engine/encode-webm";
 import { AlphaCache } from "../../electron/engine/render/alpha-cache";
 import { runRenderPipeline } from "../../electron/engine/render/pipeline";
 
@@ -112,5 +113,62 @@ describe.skipIf(!binaries)("render pipeline orchestrator", () => {
     expect(report2.cacheHits).toBe(frameCount);
     const verifiedSeq = await verifySequenceOutput(binaries!, pngDir, "png", { frameCount, width, height });
     expect(verifiedSeq.alphaSample.min).toBeGreaterThanOrEqual(253);
+  });
+
+  it("renders Transparent WebM VP9 alpha video with preserved background transparency", async () => {
+    const caps = await probeCapabilities(binaries!, workDir);
+    const maskStore = new MaskCacheStore(join(workDir, "masks-webm"));
+    const manager = new InferenceManager({ idleTimeoutMs: 0 });
+    const matting = new MattingService(manager, join(process.cwd(), "resources", "models"), "balanced");
+    const width = 64;
+    const height = 48;
+    const frameCount = 4;
+    const partialMask = new Uint8Array(256 * 256);
+    for (let y = 64; y < 192; y += 1) {
+      for (let x = 64; x < 192; x += 1) partialMask[y * 256 + x] = 255;
+    }
+    for (let f = 0; f < frameCount; f += 1) {
+      maskStore.write("clip-webm", "obj-1", {
+        frame: f,
+        width: 256,
+        height: 256,
+        bbox: { x: 64, y: 64, width: 128, height: 128 },
+        score: 0.99,
+        state: "prompted",
+        modelId: "sam2.1-tiny-video",
+        promptHash: "hw1",
+        mask: partialMask,
+      });
+    }
+    const srcFrame = new Uint8Array(width * height * 3);
+    for (let i = 0; i < width * height; i += 1) {
+      srcFrame[i * 3] = 220;
+      srcFrame[i * 3 + 1] = 160;
+      srcFrame[i * 3 + 2] = 90;
+    }
+    const webmOut = join(workDir, "cutout.webm");
+    const report = await runRenderPipeline({
+      ffmpeg: binaries!.ffmpeg,
+      capabilities: caps,
+      clipId: "clip-webm",
+      objectIds: ["obj-1"],
+      outputFormat: "webm",
+      outputPath: webmOut,
+      width,
+      height,
+      fps: { num: 24, den: 1 },
+      startFrame: 0,
+      endFrame: frameCount - 1,
+      bitDepth: 8,
+      refine: { ...DEFAULT_REFINE_SETTINGS, tier: "fast", decontaminate: false, stabilize: false },
+      background: { kind: "transparent" },
+      maskStore,
+      matting,
+      loadSourceRgb: async () => srcFrame,
+    });
+    expect(report.framesOut).toBe(frameCount);
+    const verified = await verifyWebmOutput(binaries!, webmOut, { frameCount, width, height });
+    expect(verified.alphaSample.min).toBeLessThanOrEqual(5);
+    expect(verified.alphaSample.max).toBeGreaterThanOrEqual(245);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_EDGE_PARAMS } from "../../shared/refine-params";
-import { applyEdgeOps } from "../../electron/engine/refine/edge-ops";
+import { applyEdgeOps, guidedFilterAlpha } from "../../electron/engine/refine/edge-ops";
 
 function makeCenteredSquare(w: number, h: number, size: number): Float32Array {
   const buf = new Float32Array(w * h);
@@ -60,5 +60,32 @@ describe("edge controls", () => {
 
     const render = applyEdgeOps(src, w, h, 1080, params);
     expect(Buffer.from(preview.buffer).equals(Buffer.from(render.buffer))).toBe(true);
+  });
+
+  it("separates iso-luminant red foreground from green background via RGB guided filter", () => {
+    const w = 64;
+    const h = 64;
+    const rgb = new Uint8Array(w * h * 3);
+    const alpha = new Float32Array(w * h);
+    const trimap = new Uint8Array(w * h).fill(128);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = y * w + x;
+        const p = i * 3;
+        const isFgSide = x < 32;
+        if (isFgSide) {
+          rgb[p] = 180;
+          rgb[p + 1] = 0;
+          rgb[p + 2] = 0;
+        } else {
+          rgb[p] = 0;
+          rgb[p + 1] = 92;
+          rgb[p + 2] = 0;
+        }
+        alpha[i] = x < 26 ? 1 : x >= 38 ? 0 : 0.5;
+      }
+    }
+    const refined = guidedFilterAlpha(rgb, alpha, trimap, 0, 0, w, h, w, 0.8);
+    expect(refined[32 * w + 28]!).toBeGreaterThan(refined[32 * w + 35]! + 0.15);
   });
 });

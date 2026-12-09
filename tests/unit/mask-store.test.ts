@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -73,5 +73,40 @@ describe("mask cache store", () => {
 
     coldStore.deleteObject("clip-1", "obj-1");
     expect(coldStore.coverage("clip-1", "obj-1").length).toBe(0);
+  });
+
+  it("rewrites overwritten frames without appending duplicate chunk records", () => {
+    const compactStore = new MaskCacheStore(dir, 64);
+    for (let k = 0; k < 2; k += 1) {
+      compactStore.write("clip-compact", "obj-1", {
+        frame: k,
+        width: 128,
+        height: 128,
+        bbox: { x: 20, y: 20, width: 60, height: 60 },
+        score: 0.9,
+        state: "prompted",
+        modelId: "sam2.1-tiny-video",
+        promptHash: "h00",
+        mask: new Uint8Array(128 * 128).fill(255),
+      });
+    }
+    const chunkPath = join(dir, "clip-compact", "obj-1", "chunk-00000.bin");
+    const sizeAfterInitial = statSync(chunkPath).size;
+    for (let i = 10; i < 22; i += 1) {
+      compactStore.write("clip-compact", "obj-1", {
+        frame: 1,
+        width: 128,
+        height: 128,
+        bbox: { x: 20, y: 20, width: 60, height: 60 },
+        score: 0.95,
+        state: "prompted",
+        modelId: "sam2.1-tiny-video",
+        promptHash: `h${i}`,
+        mask: new Uint8Array(128 * 128).fill(255),
+      });
+    }
+    expect(statSync(chunkPath).size).toBeLessThan(sizeAfterInitial + 32);
+    expect(compactStore.coverage("clip-compact", "obj-1").length).toBe(2);
+    expect(compactStore.read("clip-compact", "obj-1", 1)?.promptHash).toBe("h21");
   });
 });

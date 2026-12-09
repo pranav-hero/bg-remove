@@ -1,28 +1,22 @@
 # BG Remover User Guide
 
 ## Workflow
-1. **Import**: Drag & drop video files or click **Import** (batch import supported; up to 4K, 2 min).
-2. **Select**: Hover the viewer to preview smart masks, click to add positive points, `Alt+Click` (or negative tool) to subtract, or use Box and Brush tools. Manage multiple objects in the **Objects** panel.
-3. **Correct**: Step frame-by-frame to add more clicks, box selections, or brush strokes. Prompt chips under **Subjects** jump to a prompt frame; **×** removes a prompt and invalidates the masks that followed it. **Undo** / **Redo** are in the viewer toolbar.
-4. **Export**: Choose **ProRes 4444 + alpha**, **PNG 16-bit RGBA sequence**, **Matte only**, or **Composite H.264**. Alpha formats keep transparency; only H.264 shows the background picker and composites onto the chosen color. Audio is copied into video formats. Export tracks and renders the current IN–OUT range automatically.
-5. **Finish**: **Show last export** reveals the finished file. Hidden subjects are not exported.
+1. **Import**: Drag a video onto the window or click **Import**. MP4, MOV, MKV, and WebM up to 4K are supported.
+2. **Select**: Click the subject in the video. Click extra spots to refine the selection, or use **Auto select subject**.
+3. **Review**: The viewer switches to **Result**, showing the subject over the chosen background. Switch to **Original** at any time.
+4. **Export**: Pick a background and click **Export video**. Choose where to save the file.
+   - **Transparent** exports WebM with a real alpha channel.
+   - **Black / White / Green** exports H.264 MP4 composited over that color.
+   - Audio from the source is kept automatically.
+5. **Finish**: Click **Open exported video** to play the finished file.
 
-## Shortcuts & Modes
-- **Step Frame**: `Left` / `Right` arrow keys (hold `Shift` for ten)
+## Shortcuts
 - **Play / Pause**: `Space`
-- **Set IN / OUT**: `I` / `O`
-- **Tools**: `V` select, `B` box, `P` brush add, `E` brush erase, `H` pan
-- **Display**: `1` source, `2` mask, `3` cutout, `4` composite
-- **Resource Modes** (in **Settings**):
-  - **Eco**: `<=50%` duty cycle, 2.5 GB engine budget (auto-selected on battery, thermal fair+, or low RAM).
-  - **Balanced**: `<=80%` duty cycle, 4 GB engine budget (AC default).
-  - **Max**: `100%` duty cycle, 6 GB engine budget.
+- **Step Frame**: `Left` / `Right` arrow keys
+- **First / Last Frame**: `Home` / `End`
+- **Zoom**: mouse wheel; middle-drag to pan
 
-## DaVinci Resolve Import Tips
-- **ProRes 4444 / 4444 XQ (`.mov`)**: Straight alpha is embedded (`yuva444p10le` / `yuva444p12le`). In Media Pool Clip Attributes, set **Alpha Mode** to **Straight**.
-- **PNG / TIFF / EXR 16-bit sequences**: Import as an image sequence; alpha is straight 16-bit RGBA.
-
-## Troubleshooting
-- **Windows SmartScreen**: Unsigned builds show "Windows protected your PC". Click **More info** then **Run anyway**.
-- **Export is slow**: Exports decode from the original at full resolution; 4K clips take longer than the proxy preview. Keep the IN–OUT range tight while testing.
-- **Diagnostics & Logs**: Open **Settings -> Open Logs** or **Diagnostics** to inspect cache usage, GPU backend, and logs.
+## Notes
+- The preview uses a lightweight proxy; the export always renders from the original file at full resolution.
+- Tracking runs automatically during export. Progress and remaining time are shown in the panel.
+- Keep clips short while testing; 4K exports take longer than the proxy preview.

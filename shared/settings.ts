@@ -32,14 +32,14 @@ export const settingsSchema = z.object({
   exportOptions: z
     .object({
       format: z
-        .enum(["prores4444", "prores4444xq", "png16", "tiff16", "exr16", "matte-seq", "matte-mov", "prores422hq", "h264", "h265"])
-        .default("prores4444"),
+        .enum(["prores4444", "prores4444xq", "png16", "tiff16", "exr16", "matte-seq", "matte-mov", "prores422hq", "h264", "h265", "webm"])
+        .default("webm"),
       scope: z.enum(["combined", "per-object"]).default("combined"),
       bitDepth: z.enum(["auto", "8", "16"]).default("auto"),
       includeAudio: z.boolean().default(true),
       template: z.string().default("{clip}_{object}_{format}_{date}"),
     })
-    .default({ format: "prores4444", scope: "combined", bitDepth: "auto", includeAudio: true, template: "{clip}_{object}_{format}_{date}" }),
+    .default({ format: "webm", scope: "combined", bitDepth: "auto", includeAudio: true, template: "{clip}_{object}_{format}_{date}" }),
   windowState: windowBoundsSchema.nullable().default(null),
   engineIdleUnloadMin: z.number().min(0).max(120).default(5),
   lastClipId: z.string().nullable().default(null),

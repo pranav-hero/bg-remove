@@ -56,6 +56,13 @@ describe("frame embeddings & cache", () => {
     const p95 = timings[Math.floor(timings.length * 0.95)] ?? 0;
     console.log("EMBED_P95_MS", p95.toFixed(1));
     expect(p95).toBeLessThan(1500);
+
+    const userReq = service.prepareFrame("clip-u", 0, async () => rgb, { priority: "user" });
+    const prewarmReqs = Array.from({ length: 5 }, (_, f) =>
+      service.prepareFrame("clip-p", f, async () => rgb, { priority: "interactive" }).catch(() => null),
+    );
+    const [userRes] = await Promise.all([userReq, ...prewarmReqs]);
+    expect(userRes.embeddings.frame).toBe(0);
     await manager.unloadAll();
   });
 });

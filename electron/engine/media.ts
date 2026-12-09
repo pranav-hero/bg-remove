@@ -38,7 +38,7 @@ function qualityArgs(encoder: string): string[] {
   if (encoder.includes("videotoolbox")) return ["-q:v", "40"];
   if (encoder.includes("qsv")) return ["-global_quality", "20"];
   if (encoder.includes("amf")) return ["-quality", "balanced", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18"];
-  return ["-crf", "18", "-preset", "medium"];
+  return ["-crf", "18", "-preset", "veryfast"];
 }
 
 function progressBridge(id: string, requestId?: string) {
@@ -79,12 +79,13 @@ export function registerMediaMethods(methods: MethodMap, getInit: InitLookup): v
     let countedFrames: number | null = null;
     if (!video.nb_frames) {
       const counted = await runBinary(binaries.ffprobe, {
-        args: [...baseArgs, "-count_frames"],
+        args: [...baseArgs, "-count_packets"],
         timeoutMs: 900_000,
       });
       json = JSON.parse(counted.stdout) as ProbeJson;
       const countedVideo = json.streams?.find((stream) => stream.codec_type === "video");
-      if (countedVideo?.nb_read_frames) countedFrames = Number(countedVideo.nb_read_frames);
+      const rawPackets = (countedVideo as { nb_read_packets?: string; nb_read_frames?: string } | undefined)?.nb_read_packets ?? countedVideo?.nb_read_frames;
+      if (rawPackets) countedFrames = Number(rawPackets);
     }
     return parseProbe(json, { countedFrames }) satisfies ClipProbe;
   });
@@ -173,8 +174,20 @@ export function registerMediaMethods(methods: MethodMap, getInit: InitLookup): v
           timeoutMs: 3_600_000,
         });
         await rename(temp, target);
-        log.info("proxy encoded", { clipId, encoder });
-        return { output: target, encoder };
+        let frameCount = 0;
+        try {
+          const probed = await runBinary(binaries.ffprobe, {
+            args: ["-v", "error", "-print_format", "json", "-show_streams", "-i", target],
+            timeoutMs: 30_000,
+          });
+          const pJson = JSON.parse(probed.stdout) as ProbeJson;
+          const pVideo = pJson.streams?.find((stream) => stream.codec_type === "video");
+          frameCount = Number(pVideo?.nb_frames ?? 0) || 0;
+        } catch {
+          frameCount = 0;
+        }
+        log.info("proxy encoded", { clipId, encoder, frameCount });
+        return { output: target, encoder, frameCount };
       } catch (error) {
         await rm(temp, { force: true }).catch(() => undefined);
         lastError = error;

@@ -69,8 +69,8 @@ export function ImportZone() {
         <div className="bg-background/85 fixed inset-0 z-50 flex items-center justify-center">
           <div className="border-primary/70 bg-card flex flex-col items-center gap-2 border border-dashed px-12 py-8">
             <Upload className="text-muted-foreground size-6" />
-            <p className="text-sm font-medium">Drop video clips to import</p>
-            <p className="text-muted-foreground text-xs">Any common format. Metadata is probed on import.</p>
+            <p className="text-sm font-medium">Drop videos here</p>
+            <p className="text-muted-foreground text-xs">MP4, MOV, MKV, or WebM</p>
           </div>
         </div>
       ) : null}

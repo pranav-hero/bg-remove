@@ -117,7 +117,7 @@ export function upsampleMaskRoi(
     }
   }
 
-  const radius = Math.max(1, Math.round((8 + (options?.hairDetail ?? 0.5) * 16) * (sourceHeight / 2160)));
+  const radius = Math.max(2, Math.round((10 + (options?.hairDetail ?? 0.5) * 20) * (sourceHeight / 2160)));
   const trimap = generateTrimapBand(core, roi.width, roi.height, radius);
   return { roi, prob, core, trimap };
 }

@@ -4,7 +4,7 @@ import { importPaths, listClips } from "./services/clips";
 import { engineSupervisor } from "./services/engine-supervisor";
 import { mediaUrl } from "./services/media-server";
 import { resolveBinaries, runBinary } from "../engine/ffmpeg";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { DEFAULT_REFINE_SETTINGS } from "../../shared/refine-params";
 
 export async function runSmoke(window: BrowserWindow): Promise<void> {
@@ -25,7 +25,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
     record("isolation", isolation);
 
     const ui = (await window.webContents.executeJavaScript(
-      `({ title: document.title, hasClips: document.body.innerText.includes("Clips"), hasImport: document.body.innerText.includes("Import"), hasInspector: document.body.innerText.includes("Inspector") })`,
+      `({ title: document.title, hasImport: document.body.innerText.includes("Import"), hasInspector: document.body.innerText.includes("Remove Background") })`,
     )) as Record<string, unknown>;
     record("ui", ui);
 
@@ -52,7 +52,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
     window.webContents.forcefullyCrashRenderer();
     await Promise.race([reloaded, new Promise((resolve) => setTimeout(resolve, 8000))]);
     const recovered = (await window.webContents.executeJavaScript(
-      `document.body.innerText.includes("Clips")`,
+      `document.body.innerText.includes("BG Remover")`,
     ).catch(() => false)) as boolean;
     record("rendererRecovery", recovered);
 
@@ -192,6 +192,7 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
               fpsDen: probe.fps.den,
               sourceWidth: probe.width,
               sourceHeight: probe.height,
+              priority: "user",
             },
             120_000,
           )) as Record<string, unknown>;
@@ -204,6 +205,8 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
               points: [{ x: probe.width * Number(process.env.BG_SMOKE_SEG_X ?? 0.5), y: probe.height * Number(process.env.BG_SMOKE_SEG_Y ?? 0.5), label: 1 }],
               box: null,
               strokes: [],
+              fpsNum: probe.fps.num,
+              fpsDen: probe.fps.den,
               sourceWidth: probe.width,
               sourceHeight: probe.height,
             },
@@ -213,6 +216,32 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
           let foreground = 0;
           if (candidate?.mask) for (let index = 0; index < candidate.mask.length; index += 1) if ((candidate.mask[index] ?? 0) >= 128) foreground += 1;
           record("segDecode", { score: candidate?.score, decodeMs: decoded.decodeMs, bbox: candidate?.bbox, foreground });
+          const autoRes = (await engineSupervisor.call(
+            "seg:autoDetect",
+            {
+              clipId,
+              frame: 0,
+              proxyPath,
+              fpsNum: probe.fps.num,
+              fpsDen: probe.fps.den,
+              sourceWidth: probe.width,
+              sourceHeight: probe.height,
+            },
+            30_000,
+          )) as { candidate: { mask?: Uint8Array; bbox?: unknown; score?: number }; points?: unknown[]; decodeMs?: number };
+          let autoFg = 0;
+          if (autoRes.candidate?.mask) {
+            for (let index = 0; index < autoRes.candidate.mask.length; index += 1) {
+              if ((autoRes.candidate.mask[index] ?? 0) >= 128) autoFg += 1;
+            }
+          }
+          record("segAutoDetect", {
+            decodeMs: autoRes.decodeMs,
+            points: autoRes.points?.length ?? 0,
+            score: autoRes.candidate?.score,
+            bbox: autoRes.candidate?.bbox,
+            foreground: autoFg,
+          });
           const tracked = (await engineSupervisor.call(
             "track:run",
             {
@@ -348,6 +377,12 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
         }
         record("clip", { proxyState: summary?.proxyState, frameCount: summary?.probe?.frameCount, fps: summary?.probe?.fps });
         
+        if ((process.env.BG_SMOKE_CLICK === "1" || process.env.BG_SMOKE_EXPORT_CLICK === "1") && clipId) {
+          await window.webContents.executeJavaScript(
+            `(async () => { await window.api.invoke("settings:update", { lastClipId: ${JSON.stringify(clipId)} }); window.location.reload(); })()`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+        }
         if ((process.env.BG_SMOKE_JOB === "1" || process.env.BG_SMOKE_CLICK === "1") && summary?.probe && summary.proxyState === "ready") {
           const probe = summary.probe;
           if (process.env.BG_SMOKE_JOB === "1") await window.webContents.executeJavaScript(
@@ -412,33 +447,30 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
               window.__uiErrors = [];
               window.addEventListener("unhandledrejection", (event) => window.__uiErrors.push(String(event.reason)));
               window.addEventListener("error", (event) => window.__uiErrors.push(String(event.message)));
-              await new Promise((resolve) => setTimeout(resolve, 300));
-              const targetName = ${JSON.stringify(basename(process.env.BG_SMOKE_CLIP ?? ""))};
-              const rows = [...document.querySelectorAll('[role="button"]')];
-              const row = rows.find((element) => element.innerText.includes(targetName));
-              row?.click();
-              await new Promise((resolve) => setTimeout(resolve, 1200));
-              const canvases = [...document.querySelectorAll("canvas")];
-              const canvas = canvases.find((item) => item.style.left !== "");
-              if (!canvas) {
+              await new Promise((resolve) => setTimeout(resolve, 400));
+              const targetClipName = ${JSON.stringify((process.env.BG_SMOKE_CLIP ?? "").split(/[\\/]/).pop() ?? "")};
+              const targetTab = [...document.querySelectorAll("header [role='button']")].find(
+                (el) => el.getAttribute("title") === targetClipName,
+              );
+              if (targetTab) {
+                targetTab.click();
+                await new Promise((resolve) => setTimeout(resolve, 600));
+              }
+              await new Promise((resolve) => setTimeout(resolve, 900));
+              const video = document.querySelector("video");
+              if (!video || video.videoWidth <= 0) {
                 return {
                   clicked: false,
-                  reason: "no canvas",
+                  reason: "no video",
                   info: {
-                    canvasCount: canvases.length,
                     videoCount: document.querySelectorAll("video").length,
-                    video: (() => {
-                      const video = document.querySelector("video");
-                      if (!video) return null;
-                      return { src: video.currentSrc, readyState: video.readyState, networkState: video.networkState, width: video.videoWidth, height: video.videoHeight, error: video.error ? video.error.message : null };
-                    })(),
-                    rect: canvases[0].parentElement ? canvases[0].parentElement.getBoundingClientRect().toJSON() : null,
+                    video: video ? { src: video.currentSrc, readyState: video.readyState, networkState: video.networkState, width: video.videoWidth, height: video.videoHeight, error: video.error ? video.error.message : null } : null,
                     text: document.body.innerText.slice(0, 240)
                   }
                 };
               }
-              const container = canvas.parentElement;
-              const rect = canvas.getBoundingClientRect();
+              const container = video.parentElement;
+              const rect = video.getBoundingClientRect();
               const x = rect.left + rect.width / 2;
               const y = rect.top + rect.height / 2;
               const allPrompts = async () => {
@@ -451,30 +483,45 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
                 }
                 return total;
               };
+              const resetBtn = [...document.querySelectorAll("button")].find(
+                (btn) => btn.getAttribute("aria-label") === "Reset selection" || btn.title === "Reset selection",
+              );
+              if (resetBtn && !resetBtn.disabled) {
+                resetBtn.click();
+                await new Promise((resolve) => setTimeout(resolve, 400));
+              }
               const count = await allPrompts();
               const downEvent = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 1 });
               const downAllowed = container.dispatchEvent(downEvent);
               container.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, buttons: 0, clientX: x, clientY: y, pointerId: 1 }));
-              const markers = { downAllowed, defaultPrevented: downEvent.defaultPrevented, objectPanel: document.body.innerText.includes("prompts") };
+              container.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }));
+              const markers = { downAllowed, defaultPrevented: downEvent.defaultPrevented, subjectPanel: document.body.innerText.toUpperCase().includes("SUBJECT") };
               const deadline = Date.now() + 30000;
               while (Date.now() < deadline) {
                 const prompts = await allPrompts();
                 if (prompts > count) {
-                  const cutoutButton = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Cutout");
-                  cutoutButton?.click();
-                  await new Promise((resolve) => setTimeout(resolve, 1500));
-                  const preview = canvases.find((item) => item !== canvas);
-                  await new Promise((resolve) => setTimeout(resolve, 800));
+                  const resultButton = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Result");
+                  resultButton?.click();
+                  await new Promise((resolve) => setTimeout(resolve, 1800));
+                  const preview = [...document.querySelectorAll("canvas")].find((item) => item.width > 0 && item.style.display !== "none");
                   let previewPixels = 0;
-                  if (preview && preview.width > 0) {
+                  let subjectPixels = 0;
+                  if (preview) {
                     try {
                       const data = preview.getContext("2d").getImageData(0, 0, preview.width, preview.height).data;
-                      for (let index = 3; index < data.length; index += 4000) if ((data[index] ?? 0) > 0) previewPixels += 1;
+                      for (let index = 0; index < data.length; index += 4000) {
+                        if ((data[index + 3] ?? 0) > 0) previewPixels += 1;
+                        const r = data[index] ?? 0;
+                        const g = data[index + 1] ?? 0;
+                        const b = data[index + 2] ?? 0;
+                        const checker = (Math.abs(r - 20) <= 3 && Math.abs(g - 20) <= 3 && Math.abs(b - 22) <= 3) || (Math.abs(r - 31) <= 3 && Math.abs(g - 31) <= 3 && Math.abs(b - 35) <= 3);
+                        if (!checker) subjectPixels += 1;
+                      }
                     } catch (error) {
                       return { clicked: true, prompts, added: prompts - count, previewError: String(error) };
                     }
                   }
-                  return { clicked: true, prompts, added: prompts - count, previewPixels, cutout: Boolean(cutoutButton) };
+                  return { clicked: true, prompts, added: prompts - count, previewPixels, subjectPixels, result: Boolean(resultButton), previewWidth: preview?.width ?? 0, previewHeight: preview?.height ?? 0 };
                 }
                 await new Promise((resolve) => setTimeout(resolve, 250));
               }
@@ -492,6 +539,18 @@ export async function runSmoke(window: BrowserWindow): Promise<void> {
                 return result.data;
               };
               const before = (await call("jobs:list", {})).jobs.map((item) => item.id);
+              if (${JSON.stringify(process.env.BG_SMOKE_BG ?? "")} === "solid") {
+                const swatch = [...document.querySelectorAll("button")].find((element) => element.title === "Black");
+                swatch?.click();
+                await new Promise((resolve) => setTimeout(resolve, 300));
+              }
+              if (${JSON.stringify(process.env.BG_SMOKE_EXPORT_FMT ?? "")}) {
+                const fmtBtn = [...document.querySelectorAll("button")].find(
+                  (element) => element.textContent?.trim() === ${JSON.stringify(process.env.BG_SMOKE_EXPORT_FMT ?? "")},
+                );
+                fmtBtn?.click();
+                await new Promise((resolve) => setTimeout(resolve, 200));
+              }
               const button = [...document.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Export video");
               if (!button) return { clicked: false, reason: "no export button", text: document.body.innerText.slice(-400) };
               if (button.disabled) return { clicked: false, reason: "export disabled", text: document.body.innerText.slice(-400) };

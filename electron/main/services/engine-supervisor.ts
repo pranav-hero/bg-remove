@@ -34,6 +34,8 @@ class EngineSupervisor {
   private stopping = false;
   private spawning: Promise<void> | null = null;
   private lastActivity = Date.now();
+  private portActivity = Date.now();
+  private activePorts = 0;
   private idleTimer: NodeJS.Timeout | null = null;
 
   getStatus(): Status {
@@ -124,8 +126,9 @@ class EngineSupervisor {
     this.stopIdleWatch();
     this.idleTimer = setInterval(() => {
       const minutes = getSettings().engineIdleUnloadMin;
-      if (minutes <= 0 || this.status !== "running" || this.pending.size > 0) return;
-      if (Date.now() - this.lastActivity < minutes * 60_000) return;
+      if (minutes <= 0 || this.status !== "running" || this.pending.size > 0 || this.activePorts > 0) return;
+      const recent = Math.max(this.lastActivity, this.portActivity);
+      if (Date.now() - recent < minutes * 60_000) return;
       log.info("engine idle unload");
       void this.shutdown();
     }, 30_000);
@@ -142,13 +145,20 @@ class EngineSupervisor {
     this.heartbeat = setInterval(() => {
       if (this.pending.size > 0) return;
       void this.call("ping", {}, 20_000).then(
-        () => {
+        (res) => {
           this.missedHeartbeats = 0;
+          const stats = res as { lastPortActivityAt?: number; activePorts?: number } | undefined;
+          if (typeof stats?.lastPortActivityAt === "number") {
+            this.portActivity = Math.max(this.portActivity, stats.lastPortActivityAt);
+          }
+          if (typeof stats?.activePorts === "number") {
+            this.activePorts = stats.activePorts;
+          }
         },
         (error: unknown) => {
           if (error instanceof AppError && error.code === "E_ENGINE") return;
           this.missedHeartbeats += 1;
-          if (this.missedHeartbeats >= 5) {
+          if (this.missedHeartbeats >= 10) {
             log.error("engine heartbeat lost");
             this.child?.kill();
           }
@@ -180,7 +190,7 @@ class EngineSupervisor {
     const child = this.child;
     if (!child) return Promise.reject(new AppError("E_ENGINE", "engine is not running", true));
     if (signal?.aborted) return Promise.reject(new AppError("E_CANCELED", "canceled", false));
-    this.lastActivity = Date.now();
+    if (method !== "ping") this.lastActivity = Date.now();
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -221,6 +231,8 @@ class EngineSupervisor {
   attachPort(contents: WebContents): void {
     const child = this.child;
     if (!child) throw new AppError("E_ENGINE", "engine is not running", true);
+    this.lastActivity = Date.now();
+    this.activePorts += 1;
     const { port1, port2 } = new MessageChannelMain();
     child.postMessage({ kind: "port" }, [port1]);
     contents.postMessage("bg:engine-port", null, [port2]);
@@ -281,6 +293,7 @@ class EngineSupervisor {
     }
     if (message.kind === "event") {
       if (message.method === "progress") {
+        this.lastActivity = Date.now();
         broadcastEvent("engine:event", { method: message.method, params: message.params });
         const params = message.params as { requestId?: string; id?: string } | undefined;
         const key = params?.requestId ?? params?.id;

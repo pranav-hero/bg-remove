@@ -59,38 +59,38 @@ export function useBootstrap(): void {
         .catch(() => undefined);
     }, 120);
   });
+  useIpcEvent("outputs:changed", () => {
+    const id = useAppStore.getState().selectedId;
+    if (id) {
+      const objState = useObjectsStore.getState();
+      objState.bumpMaskVersion();
+      void objState.refreshCoverage(id).catch(() => undefined);
+    }
+  });
   useIpcEvent("clips:progress", (payload) => setProgress(payload));
+  useIpcEvent("engine:event", (payload) => {
+    if (payload.method !== "track:progress") return;
+    const params = payload.params as Record<string, unknown>;
+    const clipId = typeof params.clipId === "string" ? params.clipId : "";
+    const objectId = typeof params.objectId === "string" ? params.objectId : "";
+    if (!clipId || !objectId) return;
+    useObjectsStore.getState().setTrackingProgress({
+      clipId,
+      objectId,
+      frame: Number(params.frame ?? 0),
+      completed: Number(params.completed ?? 0),
+      total: Math.max(1, Number(params.total ?? 1)),
+      fps: Number(params.fps ?? 0),
+      etaSec: Number(params.etaSec ?? 0),
+    });
+  });
   useIpcEvent("engine:status", (payload) => {
     if (payload.status !== "running") resetEnginePort(payload.status);
     setEngineStatus(payload.status);
   });
-  useIpcEvent("engine:event", (payload) => {
-    if (payload.method !== "track:progress" || !payload.params || typeof payload.params !== "object") return;
-    const data = payload.params as {
-      clipId?: string;
-      objectId?: string;
-      completed?: number;
-      total?: number;
-      etaMs?: number;
-      fps?: number;
-    };
-    if (data.clipId && data.clipId !== useAppStore.getState().selectedId) return;
-    if (!data.objectId) return;
-    useObjectsStore.getState().setTracking({
-      objectId: data.objectId,
-      completed: Number(data.completed ?? 0),
-      total: Math.max(1, Number(data.total ?? 1)),
-      etaMs: Number(data.etaMs ?? 0),
-      fps: Number(data.fps ?? 0),
-    });
-  });
   useIpcEvent("app:settings-changed", () => {
     void request("settings:get", {})
-      .then((settings) => {
-        const next = settings as Settings;
-        setSettings(next);
-        useRefineStore.getState().hydrate(next);
-      })
+      .then((settings) => setSettings(settings as Settings))
       .catch(() => undefined);
   });
 }

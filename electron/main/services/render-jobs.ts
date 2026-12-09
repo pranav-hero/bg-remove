@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { BackgroundSource } from "../../../shared/background";
 import type { ClipRecord } from "../../../shared/clip";
 import { formatOutputName, resolveScopedObjectLabel, resolveUniquePath } from "../../../shared/output-naming";
@@ -26,6 +26,7 @@ export interface RenderJobParams {
   bitDepth: "auto" | "8" | "16";
   includeAudio: boolean;
   outputName: string;
+  outputPath?: string;
   template?: string;
   startFrame: number;
   endFrame: number;
@@ -49,6 +50,7 @@ const extensions: Record<OutputFormat, string> = {
   prores422hq: ".mov",
   h264: ".mp4",
   h265: ".mp4",
+  webm: ".webm",
 };
 
 const outputKinds: Record<OutputFormat, OutputKind> = {
@@ -62,6 +64,7 @@ const outputKinds: Record<OutputFormat, OutputKind> = {
   prores422hq: "composite",
   h264: "composite",
   h265: "composite",
+  webm: "webm",
 };
 
 export function isSequenceFormat(format: OutputFormat): boolean {
@@ -76,6 +79,10 @@ export function exportDirectory(): string {
 }
 
 function outputPathFor(params: RenderJobParams, clip: ClipRecord, objectName: string): string {
+  if (params.outputPath) {
+    mkdirSync(dirname(params.outputPath), { recursive: true });
+    return params.outputPath;
+  }
   const dir = exportDirectory();
   const template = params.template ?? "{clip}_{object}_{format}_{date}";
   const base = formatOutputName(template, {
@@ -122,6 +129,7 @@ export function readRenderParams(raw: Record<string, unknown>): RenderJobParams 
     bitDepth: raw.bitDepth === "8" || raw.bitDepth === "16" ? raw.bitDepth : "auto",
     includeAudio: raw.includeAudio !== false,
     outputName: String(raw.outputName ?? "export"),
+    outputPath: typeof raw.outputPath === "string" && raw.outputPath.trim() ? raw.outputPath.trim() : undefined,
     template: typeof raw.template === "string" ? raw.template : undefined,
     startFrame,
     endFrame,
@@ -145,6 +153,24 @@ export function clipForJob(params: RenderJobParams): { clip: ClipRecord; probe: 
   return { clip, probe: clip.probe, objects };
 }
 
+export async function needsTracking(params: RenderJobParams, objects: StoredObject[]): Promise<boolean> {
+  const expected = params.endFrame - params.startFrame + 1;
+  for (const object of objects) {
+    if (object.prompts.length === 0) continue;
+    const res = (await engineSupervisor.call("masks:coverage", { clipId: params.clipId, objectId: object.id }, 10_000)) as {
+      coverage: Array<{ frame: number; state: string }>;
+    };
+    const valid = new Set<number>();
+    for (const item of res.coverage) {
+      if (item.frame >= params.startFrame && item.frame <= params.endFrame && item.state !== "stale") {
+        valid.add(item.frame);
+      }
+    }
+    if (valid.size < expected) return true;
+  }
+  return false;
+}
+
 export async function assertTrackedMasks(params: RenderJobParams, objects: StoredObject[]): Promise<void> {
   let covered = 0;
   for (const object of objects) {
@@ -152,7 +178,7 @@ export async function assertTrackedMasks(params: RenderJobParams, objects: Store
     const res = (await engineSupervisor.call("masks:coverage", { clipId: params.clipId, objectId: object.id }, 10_000)) as {
       coverage: Array<{ frame: number; state: string }>;
     };
-    covered += res.coverage.filter((item) => item.frame >= params.startFrame && item.frame <= params.endFrame).length;
+    covered += res.coverage.filter((item) => item.state !== "stale" && item.frame >= params.startFrame && item.frame <= params.endFrame).length;
   }
   if (covered === 0) {
     throw new AppError("E_VALIDATION", "no tracked masks in the export range, run Process (Track + Render) first", false);

@@ -8,6 +8,7 @@ import { broadcastEvent } from "./events";
 import {
   assertTrackedMasks,
   clipForJob,
+  needsTracking,
   readRenderParams,
   recordOutputs,
   renderForJob,
@@ -45,16 +46,36 @@ const scheduler = new JobScheduler(
       const { probe, objects } = clipForJob(params);
       report({ stage: job.type, frame: 0, total: 1, fps: 0, etaSec: 0, percent: 0 });
       if (job.type === "process") {
-        await trackForRender(params, probe, objects, report, signal);
-        patchClip(params.clipId, { status: "tracked" });
+        const trackNeeded = await needsTracking(params, objects);
+        if (trackNeeded) {
+          await trackForRender(
+            params,
+            probe,
+            objects,
+            (values) => report({ ...values, percent: values.percent * 0.45 }),
+            signal,
+          );
+          patchClip(params.clipId, { status: "tracked" });
+          broadcastEvent("clips:changed", {});
+        }
+        if (signal.aborted) throw new AppError("E_CANCELED", "job aborted", false);
+        patchClip(params.clipId, { status: "rendering" });
         broadcastEvent("clips:changed", {});
+        const base = trackNeeded ? 0.45 : 0;
+        const scale = trackNeeded ? 0.55 : 1;
+        const outcomes = await renderForJob(
+          params,
+          (values) => report({ ...values, percent: base + values.percent * scale }),
+          signal,
+        );
+        recordOutputs(job.id, params, outcomes);
+      } else {
+        await assertTrackedMasks(params, objects);
+        patchClip(params.clipId, { status: "rendering" });
+        broadcastEvent("clips:changed", {});
+        const outcomes = await renderForJob(params, report, signal);
+        recordOutputs(job.id, params, outcomes);
       }
-      if (signal.aborted) throw new AppError("E_CANCELED", "job aborted", false);
-      if (job.type === "render") await assertTrackedMasks(params, objects);
-      patchClip(params.clipId, { status: "rendering" });
-      broadcastEvent("clips:changed", {});
-      const outcomes = await renderForJob(params, report, signal);
-      recordOutputs(job.id, params, outcomes);
       enforceCacheLimitNow(params.clipId);
       patchClip(params.clipId, { status: "done" });
       broadcastEvent("clips:changed", {});

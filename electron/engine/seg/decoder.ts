@@ -67,6 +67,86 @@ export function quantizeMaskLogits(logits: Float32Array, width: number, height: 
   return { mask, bbox };
 }
 
+function stampCircle(
+  target: Uint8Array | Float32Array,
+  maskWidth: number,
+  maskHeight: number,
+  cx: number,
+  cy: number,
+  r: number,
+  r2: number,
+  value: number,
+): void {
+  const y0 = Math.max(0, cy - r);
+  const y1 = Math.min(maskHeight - 1, cy + r);
+  const x0 = Math.max(0, cx - r);
+  const x1 = Math.min(maskWidth - 1, cx + r);
+  for (let y = y0; y <= y1; y += 1) {
+    const dy = y - cy;
+    const row = y * maskWidth;
+    for (let x = x0; x <= x1; x += 1) {
+      const dx = x - cx;
+      if (dx * dx + dy * dy <= r2) {
+        target[row + x] = value;
+      }
+    }
+  }
+}
+
+function rasterizeStrokes(
+  target: Uint8Array | Float32Array,
+  maskWidth: number,
+  maskHeight: number,
+  strokes: BrushStroke[],
+  sourceWidth: number,
+  sourceHeight: number,
+  modelSize: number,
+  addVal: number,
+  eraseVal: number,
+): void {
+  if (strokes.length === 0) return;
+  const box = letterboxRect(sourceWidth, sourceHeight, modelSize);
+  const scaleToMaskX = maskWidth / modelSize;
+  const scaleToMaskY = maskHeight / modelSize;
+  const radiusScale = (box.width / sourceWidth) * scaleToMaskX;
+
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    const value = stroke.mode === "add" ? addVal : eraseVal;
+    const r = Math.max(1, Math.round(stroke.radiusPx * radiusScale));
+    const r2 = r * r;
+    const stepPx = Math.max(1, r * 0.4);
+    let prevX: number | null = null;
+    let prevY: number | null = null;
+    for (const pt of stroke.points) {
+      const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
+      const cx = mp.x * scaleToMaskX;
+      const cy = mp.y * scaleToMaskY;
+      if (prevX === null || prevY === null) {
+        stampCircle(target, maskWidth, maskHeight, Math.round(cx), Math.round(cy), r, r2, value);
+      } else {
+        const dist = Math.hypot(cx - prevX, cy - prevY);
+        const steps = Math.max(1, Math.ceil(dist / stepPx));
+        for (let s = 1; s <= steps; s += 1) {
+          const t = s / steps;
+          stampCircle(
+            target,
+            maskWidth,
+            maskHeight,
+            Math.round(prevX + (cx - prevX) * t),
+            Math.round(prevY + (cy - prevY) * t),
+            r,
+            r2,
+            value,
+          );
+        }
+      }
+      prevX = cx;
+      prevY = cy;
+    }
+  }
+}
+
 export function applyBrushStrokes(
   mask: Uint8Array,
   maskWidth: number,
@@ -76,35 +156,7 @@ export function applyBrushStrokes(
   sourceHeight: number,
   modelSize = 512,
 ): void {
-  if (strokes.length === 0) return;
-  const box = letterboxRect(sourceWidth, sourceHeight, modelSize);
-  const scaleToMaskX = maskWidth / modelSize;
-  const scaleToMaskY = maskHeight / modelSize;
-  const radiusScale = (box.width / sourceWidth) * scaleToMaskX;
-
-  for (const stroke of strokes) {
-    const value = stroke.mode === "add" ? 255 : 0;
-    const r = Math.max(1, Math.round(stroke.radiusPx * radiusScale));
-    const r2 = r * r;
-    for (const pt of stroke.points) {
-      const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
-      const cx = Math.round(mp.x * scaleToMaskX);
-      const cy = Math.round(mp.y * scaleToMaskY);
-      const y0 = Math.max(0, cy - r);
-      const y1 = Math.min(maskHeight - 1, cy + r);
-      const x0 = Math.max(0, cx - r);
-      const x1 = Math.min(maskWidth - 1, cx + r);
-      for (let y = y0; y <= y1; y += 1) {
-        const dy = y - cy;
-        for (let x = x0; x <= x1; x += 1) {
-          const dx = x - cx;
-          if (dx * dx + dy * dy <= r2) {
-            mask[y * maskWidth + x] = value;
-          }
-        }
-      }
-    }
-  }
+  rasterizeStrokes(mask, maskWidth, maskHeight, strokes, sourceWidth, sourceHeight, modelSize, 255, 0);
 }
 
 export function applyStrokesToLogits(
@@ -116,35 +168,76 @@ export function applyStrokesToLogits(
   sourceHeight: number,
   modelSize = 512,
 ): void {
-  if (strokes.length === 0) return;
-  const box = letterboxRect(sourceWidth, sourceHeight, modelSize);
-  const scaleToMaskX = maskWidth / modelSize;
-  const scaleToMaskY = maskHeight / modelSize;
-  const radiusScale = (box.width / sourceWidth) * scaleToMaskX;
+  rasterizeStrokes(logits, maskWidth, maskHeight, strokes, sourceWidth, sourceHeight, modelSize, 6, -6);
+}
 
-  for (const stroke of strokes) {
-    const value = stroke.mode === "add" ? 6 : -6;
-    const r = Math.max(1, Math.round(stroke.radiusPx * radiusScale));
-    const r2 = r * r;
-    for (const pt of stroke.points) {
-      const mp = sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
-      const cx = Math.round(mp.x * scaleToMaskX);
-      const cy = Math.round(mp.y * scaleToMaskY);
-      const y0 = Math.max(0, cy - r);
-      const y1 = Math.min(maskHeight - 1, cy + r);
-      const x0 = Math.max(0, cx - r);
-      const x1 = Math.min(maskWidth - 1, cx + r);
-      for (let y = y0; y <= y1; y += 1) {
-        const dy = y - cy;
-        for (let x = x0; x <= x1; x += 1) {
-          const dx = x - cx;
-          if (dx * dx + dy * dy <= r2) {
-            logits[y * maskWidth + x] = value;
-          }
-        }
+export function samplePositiveAnchorsFromMask(
+  mask: Uint8Array,
+  maskWidth: number,
+  maskHeight: number,
+  sourceWidth: number,
+  sourceHeight: number,
+  excludePoints: PromptPoint[] = [],
+  maxAnchors = 6,
+  modelSize = 512,
+): PromptPoint[] {
+  const avoid = excludePoints.map((pt) => sourceToModel(pt.x, pt.y, sourceWidth, sourceHeight, modelSize));
+  const candidates: Array<{ x: number; y: number; minDist: number }> = [];
+  const step = Math.max(1, Math.floor(Math.min(maskWidth, maskHeight) / 48));
+  for (let y = step; y < maskHeight - step; y += step) {
+    for (let x = step; x < maskWidth - step; x += step) {
+      if ((mask[y * maskWidth + x] ?? 0) < 200) continue;
+      if (
+        (mask[(y - step) * maskWidth + x] ?? 0) < 128 ||
+        (mask[(y + step) * maskWidth + x] ?? 0) < 128 ||
+        (mask[y * maskWidth + (x - step)] ?? 0) < 128 ||
+        (mask[y * maskWidth + (x + step)] ?? 0) < 128
+      ) {
+        continue;
       }
+      const mx = ((x + 0.5) * modelSize) / maskWidth;
+      const my = ((y + 0.5) * modelSize) / maskHeight;
+      let minDist = Number.POSITIVE_INFINITY;
+      for (const pt of avoid) {
+        const d = (mx - pt.x) ** 2 + (my - pt.y) ** 2;
+        if (d < minDist) minDist = d;
+      }
+      if (minDist >= 324) candidates.push({ x: mx, y: my, minDist });
     }
   }
+  if (candidates.length === 0) {
+    const single = samplePositiveAnchorFromMask(mask, maskWidth, maskHeight, sourceWidth, sourceHeight, excludePoints, modelSize);
+    return single ? [single] : [];
+  }
+  const picked: Array<{ x: number; y: number }> = [];
+  while (picked.length < maxAnchors && candidates.length > 0) {
+    let bestIdx = 0;
+    let bestScore = -1;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i]!;
+      let dist = c.minDist;
+      for (const p of picked) {
+        const d = (c.x - p.x) ** 2 + (c.y - p.y) ** 2;
+        if (d < dist) dist = d;
+      }
+      if (dist > bestScore) {
+        bestScore = dist;
+        bestIdx = i;
+      }
+    }
+    const chosen = candidates[bestIdx]!;
+    if (picked.length > 0 && bestScore < 400) break;
+    picked.push({ x: chosen.x, y: chosen.y });
+    candidates.splice(bestIdx, 1);
+  }
+  return picked.map((pt) => {
+    const src = modelToSource(pt.x, pt.y, sourceWidth, sourceHeight, modelSize);
+    return {
+      x: Math.max(0, Math.min(sourceWidth, src.x)),
+      y: Math.max(0, Math.min(sourceHeight, src.y)),
+      label: 1,
+    };
+  });
 }
 
 export function samplePositiveAnchorFromMask(

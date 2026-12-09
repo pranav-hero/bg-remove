@@ -152,8 +152,16 @@ export const contracts = {
     input: zod.object({ path: zod.string() }),
     output: zod.object({ revealed: zod.boolean() }),
   },
+  "outputs:open": {
+    input: zod.object({ path: zod.string() }),
+    output: zod.object({ opened: zod.boolean() }),
+  },
   "files:chooseDir": {
     input: zod.object({ kind: zod.enum(["output", "cache"]) }),
+    output: zod.object({ path: zod.string().nullable() }),
+  },
+  "files:chooseSavePath": {
+    input: zod.object({ defaultName: zod.string(), format: zod.string() }),
     output: zod.object({ path: zod.string().nullable() }),
   },
   "cache:stats": {

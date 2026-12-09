@@ -88,34 +88,50 @@ async function* decode(options: DecoderOptions): AsyncGenerator<PooledFrame> {
   const exited = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
   const failed = new Promise<Error>((resolve) => child.once("error", (error) => resolve(error)));
   let delivered = 0;
-  let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  let currentBuf: Buffer | null = null;
+  let filled = 0;
   let completedLoop = false;
   let earlyBreak = false;
 
   try {
-    for await (const chunk of child.stdout ?? []) {
+    for await (const rawChunk of child.stdout ?? []) {
       if (aborted) break;
-      pending = pending.length === 0 ? (chunk as Buffer) : Buffer.concat([pending, chunk as Buffer]);
-      while (pending.length >= options.frameBytes && delivered < options.count) {
-        const buffer = options.pool.acquire();
-        pending.copy(buffer, 0, 0, options.frameBytes);
-        pending = pending.subarray(options.frameBytes);
-        const index = options.firstIndex + delivered;
-        delivered += 1;
-        const frame: PooledFrame = {
-          index,
-          data: buffer,
-          width: options.width,
-          height: options.height,
-          stride: options.stride,
-          release: () => options.pool.release(buffer),
-        };
-        yield frame;
+      const chunk = rawChunk as Buffer;
+      let offset = 0;
+      while (offset < chunk.length && delivered < options.count) {
+        if (!currentBuf) {
+          currentBuf = options.pool.acquire();
+          filled = 0;
+        }
+        const need = options.frameBytes - filled;
+        const copyLen = Math.min(need, chunk.length - offset);
+        chunk.copy(currentBuf, filled, offset, offset + copyLen);
+        filled += copyLen;
+        offset += copyLen;
+        if (filled === options.frameBytes) {
+          const frameData = currentBuf;
+          currentBuf = null;
+          filled = 0;
+          const index = options.firstIndex + delivered;
+          delivered += 1;
+          yield {
+            index,
+            data: frameData,
+            width: options.width,
+            height: options.height,
+            stride: options.stride,
+            release: () => options.pool.release(frameData),
+          };
+        }
       }
       if (delivered >= options.count) break;
     }
     completedLoop = true;
   } finally {
+    if (currentBuf) {
+      options.pool.release(currentBuf);
+      currentBuf = null;
+    }
     options.signal?.removeEventListener("abort", abort);
     if (!aborted && !completedLoop) earlyBreak = true;
     if (child.exitCode === null && child.signalCode === null && (aborted || earlyBreak)) {
@@ -242,20 +258,24 @@ export async function* streamFullResFrames(options: FullResFrameStreamOptions): 
   const frameBytes = options.width * options.height * channels * bytesPerSample;
   const pool = options.pool ?? new FramePool(frameBytes, 4);
   const count = options.end - options.start + 1;
+  const inputArgs =
+    options.start > 0
+      ? ["-ss", seekMargin(options.start, options.fps), "-copyts", "-i", options.input]
+      : ["-i", options.input];
+  const vf =
+    options.start > 0
+      ? `fps=${options.fps.num}/${options.fps.den},${rangeFilter(options.start, options.end, options.fps, options.startTimeSec ?? 0)},scale=${options.width}:${options.height}:flags=bicubic`
+      : `fps=${options.fps.num}/${options.fps.den},scale=${options.width}:${options.height}:flags=bicubic`;
   yield* decode({
     ffmpeg: options.ffmpeg,
     args: [
       "-nostdin",
       "-hide_banner",
-      "-ss",
-      seekMargin(options.start, options.fps),
-      "-copyts",
-      "-i",
-      options.input,
+      ...inputArgs,
       "-frames:v",
       String(count),
       "-vf",
-      `fps=${options.fps.num}/${options.fps.den},${rangeFilter(options.start, options.end, options.fps, options.startTimeSec ?? 0)},scale=${options.width}:${options.height}:flags=bicubic`,
+      vf,
       "-fps_mode",
       "passthrough",
       "-f",

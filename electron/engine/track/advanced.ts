@@ -98,11 +98,13 @@ export async function trackBidirectional(
     sourceHeight: number;
     promptsByFrame: Map<number, { points: PromptPoint[]; box?: PromptBox | null; strokes: BrushStroke[] }>;
     loadRgb: (frame: number) => Promise<Uint8Array>;
+    onPhase?: (phase: "forward" | "backward", startFrame: number, endFrame: number) => Promise<void>;
     onProgress?: (progress: TrackProgress) => void;
     signal?: AbortSignal;
   },
 ): Promise<{ forwardFrames: number; backwardFrames: number }> {
   const totalRange = Math.max(1, options.maxFrame - options.minFrame + 1);
+  await options.onPhase?.("forward", options.anchorFrame, options.maxFrame);
   const fwd = await tracker.trackRange({
     clipId: options.clipId,
     objectId: options.objectId,
@@ -124,6 +126,7 @@ export async function trackBidirectional(
   });
   let bwdFrames = 0;
   if (options.anchorFrame > options.minFrame) {
+    await options.onPhase?.("backward", options.anchorFrame, options.minFrame);
     const bwd = await tracker.trackRange({
       clipId: options.clipId,
       objectId: options.objectId,

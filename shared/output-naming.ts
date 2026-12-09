@@ -10,7 +10,8 @@ export type OutputFormat =
   | "matte-mov"
   | "prores422hq"
   | "h264"
-  | "h265";
+  | "h265"
+  | "webm";
 
 export type ExportScope = "per-object" | "combined";
 

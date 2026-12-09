@@ -12,6 +12,7 @@ import type { MattingService } from "../refine/matting";
 import { TemporalStabilizer } from "../refine/stabilizer";
 import { createProresSession } from "../encode-prores";
 import { createCompositeSession, createMatteVideoSession, createSequenceSession } from "../encode-formats";
+import { createWebmSession } from "../encode-webm";
 import type { Capabilities } from "../ffmpeg";
 import { hashRefineParams } from "./alpha-cache";
 import type { AlphaCache } from "./alpha-cache";
@@ -182,23 +183,35 @@ export async function runRenderPipeline(req: RenderJobRequest): Promise<RenderRe
               timecode: req.timecode,
               signal: req.signal,
             })
-          : await createCompositeSession({
-              ffmpeg: req.ffmpeg,
-              capabilities: req.capabilities,
-              outputPath: req.outputPath,
-              format: req.outputFormat as "prores422hq" | "h264" | "h265",
-              preset: req.refine.tier,
-              width: req.width,
-              height: req.height,
-              fps: req.fps,
-              frameCount: total,
-              bitDepth: req.bitDepth,
-              timecode: req.timecode,
-              colorPrimaries: req.colorPrimaries,
-              colorTransfer: req.colorTransfer,
-              colorMatrix: req.colorMatrix,
-              signal: req.signal,
-            });
+          : req.outputFormat === "webm"
+            ? await createWebmSession({
+                ffmpeg: req.ffmpeg,
+                outputPath: req.outputPath,
+                preset: req.refine.tier,
+                width: req.width,
+                height: req.height,
+                fps: req.fps,
+                frameCount: total,
+                bitDepth: req.bitDepth,
+                signal: req.signal,
+              })
+            : await createCompositeSession({
+                ffmpeg: req.ffmpeg,
+                capabilities: req.capabilities,
+                outputPath: req.outputPath,
+                format: req.outputFormat as "prores422hq" | "h264" | "h265",
+                preset: req.refine.tier,
+                width: req.width,
+                height: req.height,
+                fps: req.fps,
+                frameCount: total,
+                bitDepth: req.bitDepth,
+                timecode: req.timecode,
+                colorPrimaries: req.colorPrimaries,
+                colorTransfer: req.colorTransfer,
+                colorMatrix: req.colorMatrix,
+                signal: req.signal,
+              });
 
   let framesOut = 0;
   const isMatte = req.outputFormat === "matte-seq" || req.outputFormat === "matte-mov";
@@ -267,10 +280,12 @@ export async function runRenderPipeline(req: RenderJobRequest): Promise<RenderRe
         }
       } else {
         let cleanRgb = sourceRgb!;
-        if (req.refine.decontaminate) {
+        const transparent = background.kind === "transparent";
+        if (req.refine.decontaminate || transparent) {
           cleanRgb = decontaminateRoi(sourceRgb!, alpha, req.width, req.height, {
-            strength: req.refine.decontaminateStrength,
+            strength: req.refine.decontaminate ? req.refine.decontaminateStrength : 0,
             bitDepth: req.bitDepth,
+            zeroFarBackground: transparent,
           });
         }
         const bgRgb = background.kind === "solid" ? makeSolidBackgroundRgb(background.hex, req.width, req.height, req.bitDepth) : null;

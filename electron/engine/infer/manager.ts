@@ -12,6 +12,8 @@ import type {
   TensorDtype,
 } from "./types";
 
+ort.env.logLevel = "error";
+
 export interface ProviderBackend {
   create(modelPath: string, provider: InferProvider, mode: ResourceMode): Promise<InferSession>;
 }

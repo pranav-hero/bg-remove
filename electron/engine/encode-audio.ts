@@ -15,8 +15,13 @@ export async function muxAudioIntoVideo(
   const trim = Math.max(0, options?.audioTrimSec ?? 0);
   const trimArgs = trim > 0 ? ["-ss", trim.toFixed(6)] : [];
   const isMov = extname(outputPath).toLowerCase() === ".mov";
+  const isWebm = extname(outputPath).toLowerCase() === ".webm";
   const tempPath = join(dirname(outputPath), `.${basename(outputPath)}.audio-${randomUUID()}${extname(outputPath)}`);
-  const audioArgs = options?.preferPcmForMov && isMov ? ["-c:a", "pcm_s24le"] : ["-c:a", "copy"];
+  const audioArgs = isWebm
+    ? ["-c:a", "libopus", "-b:a", "192k"]
+    : options?.preferPcmForMov && isMov
+      ? ["-c:a", "pcm_s24le"]
+      : ["-c:a", "copy"];
   const offsetArgs = offset !== 0 ? ["-itsoffset", String(offset)] : [];
 
   const runMux = async (codecArgs: string[]) => {
@@ -39,6 +44,8 @@ export async function muxAudioIntoVideo(
         "0:v:0",
         "-map",
         "1:a?",
+        "-map_metadata",
+        "0",
         "-c:v",
         "copy",
         ...codecArgs,
@@ -54,6 +61,8 @@ export async function muxAudioIntoVideo(
     } catch {
       if (isMov) {
         await runMux(["-c:a", "pcm_s24le"]);
+      } else if (isWebm) {
+        await runMux(["-c:a", "libopus", "-ac", "2", "-b:a", "192k"]);
       } else {
         await runMux(["-c:a", "aac", "-b:a", "256k"]);
       }

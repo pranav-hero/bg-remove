@@ -136,6 +136,7 @@ export class MaskCacheStore {
     const dir = this.objectDir(clipId, objectId);
     mkdirSync(dir, { recursive: true });
     const file = this.chunkPath(clipId, objectId, input.frame);
+    let existingMap: Map<number, MaskRecord> | null = null;
     if (!existsSync(file)) {
       const fd = openSync(file, "w");
       const head = Buffer.allocUnsafe(HEADER_BYTES);
@@ -148,19 +149,24 @@ export class MaskCacheStore {
       fsyncSync(fd);
       closeSync(fd);
     } else {
-      this.parseChunk(file);
+      existingMap = this.parseChunk(file);
     }
 
     const { packet, compressedBytes } = this.encodeRecord(input);
-    const fd = openSync(file, "a");
-    try {
-      writeSync(fd, packet);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+    const stored: MaskRecord = { ...input, mask: new Uint8Array(input.mask), compressedBytes };
+    if (existingMap && existingMap.has(input.frame)) {
+      existingMap.set(input.frame, stored);
+      this.rewriteChunk(file, [...existingMap.values()]);
+    } else {
+      const fd = openSync(file, "a");
+      try {
+        writeSync(fd, packet);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
     }
 
-    const stored: MaskRecord = { ...input, mask: new Uint8Array(input.mask), compressedBytes };
     this.putLru(clipId, objectId, stored);
     return stored;
   }
@@ -250,6 +256,20 @@ export class MaskCacheStore {
     } finally {
       closeSync(fd);
     }
+  }
+
+  deleteFrame(clipId: string, objectId: string, frame: number): boolean {
+    this.lru.delete(this.lruKey(clipId, objectId, frame));
+    const file = this.chunkPath(clipId, objectId, frame);
+    if (!existsSync(file)) return false;
+    const map = this.parseChunk(file);
+    if (!map.delete(frame)) return false;
+    if (map.size === 0) {
+      rmSync(file, { force: true });
+    } else {
+      this.rewriteChunk(file, [...map.values()]);
+    }
+    return true;
   }
 
   deleteObject(clipId: string, objectId: string): void {

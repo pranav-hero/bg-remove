@@ -132,7 +132,7 @@ interface QueuedEncode {
   clipId: string;
   frame: number;
   modelId: string;
-  priority: "interactive" | "tracking";
+  priority: "interactive" | "user" | "tracking";
   epoch: number;
   loadRgb: () => Promise<Uint8Array>;
   resolve: (value: { embeddings: FrameEmbeddings; encodeMs: number; cached: boolean }) => void;
@@ -146,6 +146,7 @@ export class EmbeddingService {
   private active = false;
   private inputPool: Float32Array | null = null;
   private inflight = new Map<string, Promise<{ embeddings: FrameEmbeddings; encodeMs: number; cached: boolean }>>();
+  private inflightTasks = new Map<string, QueuedEncode>();
 
   constructor(
     private manager: InferenceManager,
@@ -168,7 +169,7 @@ export class EmbeddingService {
     clipId: string,
     frame: number,
     loadRgb: () => Promise<Uint8Array>,
-    options?: { modelId?: string; priority?: "interactive" | "tracking" },
+    options?: { modelId?: string; priority?: "interactive" | "user" | "tracking" },
   ): Promise<{ embeddings: FrameEmbeddings; encodeMs: number; cached: boolean }> {
     const modelId = options?.modelId ?? "sam2.1-tiny-video";
     const priority = options?.priority ?? "interactive";
@@ -178,7 +179,25 @@ export class EmbeddingService {
     }
     const key = EmbeddingCache.key(clipId, frame, modelId);
     const running = this.inflight.get(key);
-    if (running) return running;
+    const existingTask = this.inflightTasks.get(key);
+    if (running && existingTask) {
+      if (priority === "interactive") {
+        this.interactiveEpoch += 1;
+        existingTask.epoch = this.interactiveEpoch;
+        const kept: QueuedEncode[] = [];
+        for (const item of this.queue) {
+          if (item.priority === "interactive" && EmbeddingCache.key(item.clipId, item.frame, item.modelId) !== key) {
+            item.reject(new AppError("E_CANCELED", "superseded by newer frame", false));
+          } else {
+            kept.push(item);
+          }
+        }
+        this.queue = kept;
+      } else {
+        existingTask.priority = priority;
+      }
+      return running;
+    }
 
     let epoch = this.interactiveEpoch;
     if (priority === "interactive") {
@@ -197,13 +216,24 @@ export class EmbeddingService {
 
     const promise = new Promise<{ embeddings: FrameEmbeddings; encodeMs: number; cached: boolean }>((resolve, reject) => {
       const task: QueuedEncode = { clipId, frame, modelId, priority, epoch, loadRgb, resolve, reject };
-      if (priority === "interactive") this.queue.unshift(task);
-      else this.queue.push(task);
+      this.inflightTasks.set(key, task);
+      if (priority === "user") {
+        this.queue.unshift(task);
+      } else if (priority === "interactive") {
+        const idx = this.queue.findIndex((item) => item.priority !== "user");
+        if (idx === -1) this.queue.push(task);
+        else this.queue.splice(idx, 0, task);
+      } else {
+        this.queue.push(task);
+      }
       void this.drain();
     });
     this.inflight.set(key, promise);
     void promise.finally(() => {
-      if (this.inflight.get(key) === promise) this.inflight.delete(key);
+      if (this.inflight.get(key) === promise) {
+        this.inflight.delete(key);
+        this.inflightTasks.delete(key);
+      }
     }).catch(() => undefined);
     return promise;
   }

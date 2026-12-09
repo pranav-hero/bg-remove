@@ -12,12 +12,17 @@ const controllers = new Map<string, AbortController>();
 const methods = new Map<string, (params: unknown, signal: AbortSignal, requestId?: string) => Promise<unknown>>();
 let init: EngineInitConfig | null = null;
 const directPorts = new Set<Electron.MessagePortMain>();
+let lastPortActivityAt = 0;
 
 function reply(message: unknown): void {
   process.parentPort?.postMessage(message);
 }
 
-methods.set("ping", async () => ({ pong: Date.now() }));
+methods.set("ping", async () => ({
+  pong: Date.now(),
+  lastPortActivityAt,
+  activePorts: directPorts.size,
+}));
 methods.set("init", async (params) => {
   init = params as EngineInitConfig;
   setEngineLogLevel(init.logLevel);
@@ -93,6 +98,7 @@ process.parentPort?.on("message", (event) => {
     port.on("message", (portEvent) => {
       const message = portEvent.data as { kind?: string; id?: string; method?: string; payload?: unknown };
       if (message.kind !== "request" || !message.id) return;
+      lastPortActivityAt = Date.now();
       const targetMethod = message.method && methods.has(message.method) ? message.method : "echo";
       void methods
         .get(targetMethod)?.(message.payload, new AbortController().signal, message.id)

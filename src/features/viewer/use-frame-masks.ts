@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { MaskCandidate } from "@shared/selection";
 import { engineCall } from "@/lib/engine-port";
 import { getFrameCandidate, useObjectsStore } from "@/lib/objects-store";
 import { selectSelectedClip, useAppStore } from "@/lib/store";
 
-const MAX_MASK_CACHE = 400;
+const MAX_MASK_CACHE = 500;
 const maskMemoryCache = new Map<string, MaskCandidate | null>();
 
 function cacheKey(clipId: string, objectId: string, frame: number, maskVersion: number): string {
@@ -33,10 +33,12 @@ function setCached(key: string, candidate: MaskCandidate | null): void {
 export function useFrameMasks(): void {
   const clip = useAppStore(selectSelectedClip);
   const frame = useAppStore((state) => state.viewer.frame);
+  const frameCount = useAppStore((state) => state.viewer.frameCount);
   const playing = useAppStore((state) => state.viewer.playing);
   const objects = useObjectsStore((state) => state.objects);
   const maskVersion = useObjectsStore((state) => state.maskVersion);
   const setFrameMasks = useObjectsStore((state) => state.setFrameMasks);
+  const prefetching = useRef(new Set<string>());
 
   useEffect(() => {
     if (!clip || clip.proxyState !== "ready" || objects.length === 0) {
@@ -63,10 +65,41 @@ export function useFrameMasks(): void {
       }
     }
     setFrameMasks(frame, immediate);
-    if (missingIds.length === 0) return;
 
     let cancelled = false;
-    const delay = playing ? 0 : 20;
+    const coverage = useObjectsStore.getState().coverageByObject;
+    const prefetch = () => {
+      const offsets = playing ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, -1, 2];
+      for (const offset of offsets) {
+        const adj = frame + offset;
+        if (adj < 0 || (frameCount > 0 && adj >= frameCount)) continue;
+        for (const object of objects) {
+          if (!coverage[object.id]?.[adj]) continue;
+          const key = cacheKey(clip.id, object.id, adj, maskVersion);
+          if (maskMemoryCache.has(key) || prefetching.current.has(key)) continue;
+          prefetching.current.add(key);
+          void engineCall<{ found: boolean; candidate?: MaskCandidate }>("masks:read", {
+            clipId: clip.id,
+            objectId: object.id,
+            frame: adj,
+          })
+            .then((res) => {
+              if (!cancelled) setCached(key, res.found && res.candidate ? res.candidate : null);
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              prefetching.current.delete(key);
+            });
+        }
+      }
+    };
+
+    if (missingIds.length === 0) {
+      prefetch();
+      return;
+    }
+
+    const delay = playing ? 0 : 16;
     const timer = setTimeout(() => {
       void (async () => {
         const fetched = await Promise.all(
@@ -86,29 +119,8 @@ export function useFrameMasks(): void {
           }),
         );
         if (cancelled) return;
-        const resolved = { ...immediate, ...Object.fromEntries(fetched) };
-        setFrameMasks(frame, resolved);
-
-        if (playing) return;
-        const coverage = useObjectsStore.getState().coverageByObject;
-        for (const offset of [1, -1, 2]) {
-          const adj = frame + offset;
-          if (adj < 0) continue;
-          for (const objectId of missingIds) {
-            if (!coverage[objectId]?.[adj]) continue;
-            const key = cacheKey(clip.id, objectId, adj, maskVersion);
-            if (maskMemoryCache.has(key)) continue;
-            void engineCall<{ found: boolean; candidate?: MaskCandidate }>("masks:read", {
-              clipId: clip.id,
-              objectId,
-              frame: adj,
-            })
-              .then((res) => {
-                if (!cancelled) setCached(key, res.found && res.candidate ? res.candidate : null);
-              })
-              .catch(() => undefined);
-          }
-        }
+        setFrameMasks(frame, { ...immediate, ...Object.fromEntries(fetched) });
+        prefetch();
       })();
     }, delay);
 
@@ -116,5 +128,5 @@ export function useFrameMasks(): void {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [clip, frame, playing, objects, maskVersion, setFrameMasks]);
+  }, [clip, frame, frameCount, playing, objects, maskVersion, setFrameMasks]);
 }

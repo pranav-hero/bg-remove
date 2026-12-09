@@ -97,7 +97,7 @@ function requestOnce<T>(target: MessagePort, method: string, payload: unknown, t
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`engine port timeout on ${method}`));
-    }, 20000);
+    }, 120000);
     pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
     target.postMessage({ kind: "request", id, method, payload }, transfer);
   });

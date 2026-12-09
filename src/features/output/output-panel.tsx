@@ -1,145 +1,139 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { FolderOpen, Palette } from "lucide-react";
 import type { JobProgressInfo, JobRecord } from "@shared/job";
-import type { BackgroundSource } from "@shared/background";
-import { BACKGROUND_PRESETS } from "@shared/background";
-import { formatOutputName, resolveScopedObjectLabel } from "@shared/output-naming";
-import type { ExportScope, OutputFormat } from "@shared/output-naming";
+import type { OutputFormat } from "@shared/output-naming";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { humanError } from "@/lib/errors";
 import { request, useIpcEvent } from "@/lib/ipc";
-import { toStoredObjects, useObjectsStore } from "@/lib/objects-store";
+import { saveClipObjectsNow, useObjectsStore } from "@/lib/objects-store";
 import { useRefineStore } from "@/lib/refine-store";
 import { selectSelectedClip, useAppStore } from "@/lib/store";
 import { toast } from "sonner";
-import { BACKGROUND_SWATCHES, EXPORT_FORMATS, fetchClipExportStatus, formatDescription } from "./output-helpers";
+import { BACKDROP_PRESETS, SOLID_FORMATS, TRANSPARENT_FORMATS, backdropSwatchStyle } from "./export-options";
 
 export function OutputPanel() {
   const clip = useAppStore(selectSelectedClip);
   const viewer = useAppStore((state) => state.viewer);
   const objects = useObjectsStore((state) => state.objects);
-  const activeObjectId = useObjectsStore((state) => state.activeObjectId);
+  const trackingBusy = useObjectsStore((state) => state.trackingBusy);
   const refineEntry = useRefineStore((state) => state.getForClip(clip?.id ?? null));
   const setBackground = useRefineStore((state) => state.setBackground);
-  const settings = useAppStore((state) => state.settings);
   const setSettings = useAppStore((state) => state.setSettings);
 
-  const [lastOutputState, setLastOutputState] = useState<{ clipId: string; path: string; bytes: number } | null>(null);
-  const [formatOverride, setFormatOverride] = useState<OutputFormat | null>(null);
-  const [audioOverride, setAudioOverride] = useState<boolean | null>(null);
-  const settingsFormat = settings?.exportOptions.format;
-  const format: OutputFormat =
-    formatOverride ?? (settingsFormat && EXPORT_FORMATS.some((item) => item.value === settingsFormat) ? settingsFormat : "prores4444");
-  const includeAudio = audioOverride ?? settings?.exportOptions.includeAudio ?? true;
+  const background = refineEntry.background;
+  const [transparentFormat, setTransparentFormat] = useState<OutputFormat>("prores4444");
+  const [solidFormat, setSolidFormat] = useState<OutputFormat>("h264");
+  const [includeAudio, setIncludeAudio] = useState(true);
+  const [customHex, setCustomHex] = useState("#0ea5e9");
+  const formatOptions = background.kind === "transparent" ? TRANSPARENT_FORMATS : SOLID_FORMATS;
+  const format = background.kind === "transparent" ? transparentFormat : solidFormat;
+  const selectedFormatInfo = formatOptions.find((item) => item.id === format) ?? formatOptions[0]!;
+
   const [busy, setBusy] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
-  const [jobClipId, setJobClipId] = useState<string | null>(null);
   const [jobState, setJobState] = useState<string | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
   const [live, setLive] = useState<JobProgressInfo | null>(null);
+  const [lastOutput, setLastOutput] = useState<{ clipId: string; path: string; bytes: number } | null>(null);
 
-  const refreshSelectedClipStatus = useCallback(() => {
+  const refreshStatus = useCallback(() => {
     const clipId = useAppStore.getState().selectedId;
     if (!clipId) return;
-    void fetchClipExportStatus(clipId)
-      .then((res) => {
-        if (useAppStore.getState().selectedId !== res.clipId) return;
-        setJobId(res.job?.id ?? null);
-        setJobClipId(res.job ? res.clipId : null);
-        setJobState(res.job?.state ?? null);
-        setJobError(res.job?.error ?? null);
-        setLastOutputState(res.lastOutput ? { clipId: res.clipId, ...res.lastOutput } : null);
+    void Promise.all([request("jobs:list", {}), request("outputs:list", { jobId: null })])
+      .then(([jobsRes, outputsRes]) => {
+        if (useAppStore.getState().selectedId !== clipId) return;
+        const jobs = (jobsRes.jobs as JobRecord[]).filter((job) => job.clipId === clipId);
+        const job = jobs.find((item) => item.state === "running" || item.state === "queued") ?? jobs[0] ?? null;
+        setJobId(job?.id ?? null);
+        setJobState(job?.state ?? null);
+        setJobError(job?.error ?? null);
+        const outputs = (outputsRes.outputs as Array<{ jobId: string; path: string; bytes: number; created: string }>)
+          .filter((output) => jobs.some((item) => item.id === output.jobId))
+          .sort((a, b) => b.created.localeCompare(a.created));
+        const latest = outputs[0];
+        setLastOutput(latest ? { clipId, path: latest.path, bytes: latest.bytes } : null);
       })
       .catch(() => undefined);
   }, []);
 
   useEffect(() => {
-    if (!clip?.id) return;
-    let cancelled = false;
-    void fetchClipExportStatus(clip.id)
-      .then((res) => {
-        if (cancelled || useAppStore.getState().selectedId !== res.clipId) return;
-        setJobId(res.job?.id ?? null);
-        setJobClipId(res.job ? res.clipId : null);
-        setJobState(res.job?.state ?? null);
-        setJobError(res.job?.error ?? null);
-        setLastOutputState(res.lastOutput ? { clipId: res.clipId, ...res.lastOutput } : null);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [clip?.id]);
+    refreshStatus();
+  }, [clip?.id, refreshStatus]);
 
-  useIpcEvent("outputs:changed", refreshSelectedClipStatus);
-  useIpcEvent("jobs:changed", refreshSelectedClipStatus);
+  useIpcEvent("jobs:changed", refreshStatus);
+  useIpcEvent("outputs:changed", refreshStatus);
   useIpcEvent("jobs:progress", (payload) => {
     setLive((current) => (payload.jobId === jobId ? payload : current));
   });
 
-  const activeObj = objects.find((o) => o.id === activeObjectId) ?? objects[0];
-  const frameCount = Math.max(1, viewer.outPoint - viewer.inPoint + 1);
-  const promptedObjects = objects.filter((object) => object.prompts.length > 0 && object.visible);
-  const background = refineEntry.background;
-  const videoOutput = format === "prores4444" || format === "prores4444xq" || format === "h264" || format === "prores422hq";
-  const compositeOutput = format === "h264" || format === "prores422hq";
-  const showBackground = compositeOutput || viewer.mode === "composite";
-  const hasAudioStream = (clip?.probe?.audio.length ?? 0) > 0;
-
-  const previewName = formatOutputName("{clip}_{object}_{format}", {
-    clip: clip?.name.replace(/\.[^.]+$/, "") ?? "clip",
-    object: resolveScopedObjectLabel("combined", activeObj?.name),
-    format,
-  });
+  const promptedObjects = objects.filter((object) => object.clipId === clip?.id && object.visible && object.prompts.length > 0);
+  const hasAudio = (clip?.probe?.audio.length ?? 0) > 0;
+  const running = jobState === "queued" || jobState === "running" || jobState === "paused";
+  const jobPercent = live && live.jobId === jobId ? Math.round(live.percent * 100) : null;
+  const presetMatch = BACKDROP_PRESETS.some(
+    (item) =>
+      background.kind === item.value.kind &&
+      (item.value.kind === "transparent" || (background.kind === "solid" && background.hex === item.value.hex)),
+  );
+  const isCustomColor = background.kind === "solid" && !presetMatch;
 
   const validationError = !clip
-    ? "Select a clip first."
+    ? "Import a video first."
     : clip.missing
-      ? "Source file is missing."
+      ? "Source video file is missing."
       : clip.proxyState !== "ready"
-        ? "Wait for preview preparation to finish."
+        ? "Waiting for the video preview to finish."
         : promptedObjects.length === 0
-          ? "Click your subject in the viewer first."
-          : null;
+          ? "Select the subject in step 1 first."
+          : trackingBusy
+            ? "Wait for tracking to finish."
+            : null;
 
-  const enqueue = async () => {
+  const exportVideo = async () => {
     if (!clip || validationError) return;
     setBusy(true);
     setJobError(null);
     try {
-      const scope: ExportScope = "combined";
-      const bitDepth = "auto" as const;
-      await request("settings:update", { exportOptions: { format, scope, bitDepth, includeAudio, template: "{clip}_{object}_{format}" } });
-      await request("objects:save", { clipId: clip.id, objects: toStoredObjects(objects, clip.id) });
+      const stem = clip.name.replace(/\.[^.]+$/, "");
+      const chosen = await request("files:chooseSavePath", { defaultName: `${stem}_cutout`, format });
+      if (!chosen.path) return;
+      const sep = Math.max(chosen.path.lastIndexOf("/"), chosen.path.lastIndexOf("\\"));
+      const chosenDir = sep > 0 ? chosen.path.slice(0, sep) : undefined;
+      const audioEnabled = hasAudio && includeAudio && format !== "png16";
+      const updated = await request("settings:update", {
+        ...(chosenDir ? { outputDir: chosenDir } : {}),
+        exportOptions: { format, scope: "combined", bitDepth: "auto", includeAudio: audioEnabled, template: "{clip}_cutout" },
+      });
+      setSettings(updated);
+      await saveClipObjectsNow(clip.id, useObjectsStore.getState().objects);
       const { job } = (await request("jobs:enqueue", {
         type: "process",
         clipId: clip.id,
         priority: 5,
         params: {
           clipId: clip.id,
-          objectIds: promptedObjects.map((o) => o.id),
+          objectIds: promptedObjects.map((object) => object.id),
           format,
-          scope,
-          bitDepth,
-          includeAudio: videoOutput && hasAudioStream ? includeAudio : false,
-          outputName: previewName,
-          template: "{clip}_{object}_{format}",
-          startFrame: viewer.inPoint,
-          endFrame: viewer.outPoint,
+          scope: "combined",
+          bitDepth: "auto",
+          includeAudio: audioEnabled,
+          outputName: `${stem}_cutout`,
+          outputPath: chosen.path,
+          template: "{clip}_cutout",
+          startFrame: 0,
+          endFrame: Math.max(0, viewer.frameCount - 1),
           refine: refineEntry.refine,
-          background: compositeOutput ? background : { kind: "transparent" },
+          background,
         },
       })) as { job: JobRecord };
       setJobId(job.id);
-      setJobClipId(clip.id);
       setJobState(job.state);
       setLive(null);
-      toast.success(`Export started: ${previewName}`);
+      toast.success("Export started");
     } catch (error) {
       toast.error(humanError(error));
     } finally {
@@ -147,101 +141,111 @@ export function OutputPanel() {
     }
   };
 
-  const jobVisible = Boolean(clip) && jobClipId === clip?.id;
-  const running = jobVisible && (jobState === "queued" || jobState === "running" || jobState === "paused");
-  const jobPercent = live && live.jobId === jobId ? Math.round(live.percent * 100) : null;
-  const lastOutput = clip && lastOutputState?.clipId === clip.id ? lastOutputState : null;
-
   const cancel = () => {
     if (!jobId) return;
     void request("jobs:control", { id: jobId, action: "cancel" }).catch((error: unknown) => toast.error(humanError(error)));
   };
 
-  const chooseBackground = (next: BackgroundSource) => {
-    if (clip) setBackground(clip.id, next);
-  };
+  const output = clip && lastOutput?.clipId === clip.id ? lastOutput : null;
 
   return (
-    <div className="flex flex-col gap-2.5 p-2.5">
-      <span className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">Export</span>
-      <div className="flex flex-col gap-1">
-        <span className="text-muted-foreground text-[11px]">Format</span>
-        <Select value={format} onValueChange={(value) => setFormatOverride(value as OutputFormat)}>
-          <SelectTrigger size="sm" className="w-full min-w-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {EXPORT_FORMATS.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {showBackground ? (
-        <div className="flex flex-col gap-1">
-          <span className="text-muted-foreground text-[11px]">Composite background</span>
-          <div className="grid grid-cols-5 gap-1">
-            {BACKGROUND_SWATCHES.map((swatch) => {
-              const selected =
-                (background.kind === "solid" && background.hex.toLowerCase() === swatch.hex.toLowerCase()) ||
-                (background.kind === "transparent" && swatch.hex === BACKGROUND_PRESETS.black);
-              return (
-                <button
-                  key={swatch.label}
-                  type="button"
-                  title={swatch.label}
-                  disabled={!clip}
-                  onClick={() => chooseBackground({ kind: "solid", hex: swatch.hex })}
-                  className={cn(
-                    "flex h-7 items-center justify-center rounded border transition-colors",
-                    selected ? "border-primary ring-primary/30 ring-1" : "border-border hover:border-foreground/40",
-                  )}
-                >
-                  <span className="border-border size-3.5 rounded-sm border" style={{ backgroundColor: swatch.hex }} />
-                </button>
-              );
-            })}
-            <label title="Custom color" className="border-border hover:border-foreground/40 flex h-7 cursor-pointer items-center justify-center rounded border">
-              <input
-                type="color"
-                aria-label="Custom background color"
+    <div className="flex flex-col gap-3 p-3">
+      <span className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">3. Export</span>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground text-[11px]">Background</span>
+        <div className="grid grid-cols-5 gap-1">
+          {BACKDROP_PRESETS.map((item) => {
+            const selected =
+              background.kind === item.value.kind &&
+              (item.value.kind === "transparent" || (background.kind === "solid" && background.hex === item.value.hex));
+            return (
+              <button
+                key={item.label}
+                type="button"
+                title={item.label}
                 disabled={!clip}
-                value={background.kind === "solid" ? background.hex : BACKGROUND_PRESETS.black}
-                onChange={(event) => chooseBackground({ kind: "solid", hex: event.target.value })}
-                className="size-4 cursor-pointer border-0 bg-transparent p-0"
-              />
-            </label>
-          </div>
+                onClick={() => clip && setBackground(clip.id, item.value)}
+                className={cn(
+                  "flex h-8 items-center justify-center rounded border transition-colors",
+                  selected ? "border-primary ring-primary/30 ring-1" : "border-border hover:border-foreground/40",
+                )}
+              >
+                <span className="border-border size-4 rounded-sm border" style={backdropSwatchStyle(item.value)} />
+              </button>
+            );
+          })}
+          <label
+            title="Custom background color"
+            className={cn(
+              "relative flex h-8 cursor-pointer items-center justify-center rounded border transition-colors",
+              isCustomColor ? "border-primary ring-primary/30 ring-1" : "border-border hover:border-foreground/40",
+            )}
+          >
+            <span
+              className="border-border flex size-4 items-center justify-center rounded-sm border"
+              style={{ backgroundColor: isCustomColor && background.kind === "solid" ? background.hex : customHex }}
+            >
+              <Palette className="size-2.5 text-white drop-shadow" />
+            </span>
+            <input
+              type="color"
+              disabled={!clip}
+              value={isCustomColor && background.kind === "solid" ? background.hex : customHex}
+              onChange={(event) => {
+                const hex = event.target.value;
+                setCustomHex(hex);
+                if (clip) setBackground(clip.id, { kind: "solid", hex });
+              }}
+              className="sr-only"
+            />
+          </label>
         </div>
-      ) : null}
-      <p className="text-muted-foreground text-[10px]">{formatDescription(format)}</p>
-      {videoOutput ? (
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="text-muted-foreground">Copy original audio{!hasAudioStream && clip?.probe ? " (none)" : ""}</span>
-          <Switch
-            className="after:inset-x-0"
-            disabled={!clip || !hasAudioStream}
-            checked={hasAudioStream ? includeAudio : false}
-            onCheckedChange={setAudioOverride}
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground text-[11px]">Format</span>
+        <div className={cn("bg-muted/50 grid gap-0.5 rounded-md border p-0.5", formatOptions.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
+          {formatOptions.map((item) => {
+            const active = format === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={!clip}
+                onClick={() => {
+                  if (background.kind === "transparent") setTransparentFormat(item.id);
+                  else setSolidFormat(item.id);
+                }}
+                className={cn(
+                  "h-7 truncate rounded-[5px] px-1 text-[10px] font-medium transition-colors disabled:opacity-45",
+                  active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-muted-foreground text-[10px] leading-snug">{selectedFormatInfo.note}</p>
+      </div>
+
+      {hasAudio && format !== "png16" ? (
+        <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px]">
+          <span className="text-muted-foreground">Include original audio</span>
+          <input
+            type="checkbox"
+            disabled={!clip}
+            checked={includeAudio}
+            onChange={(event) => setIncludeAudio(event.target.checked)}
+            className="accent-primary size-3.5 cursor-pointer rounded"
           />
-        </div>
+        </label>
       ) : null}
-      {clip ? (
-        <div className="text-muted-foreground flex items-center justify-between gap-2 text-[10px] tabular-nums">
-          <span>
-            {clip.probe ? `${clip.probe.width}×${clip.probe.height}` : "reading"} · {frameCount} frames
-          </span>
-          <span className="min-w-0 truncate" title={previewName}>
-            {previewName}
-          </span>
-        </div>
-      ) : null}
-      {validationError ? <p className="text-muted-foreground text-[11px]">{validationError}</p> : null}
+
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
-          <Button size="sm" className="flex-1" disabled={Boolean(validationError) || busy || running} onClick={() => void enqueue()}>
+          <Button size="sm" className="flex-1" disabled={Boolean(validationError) || busy || running} onClick={() => void exportVideo()}>
             {running ? "Exporting…" : "Export video"}
           </Button>
           {running ? (
@@ -250,48 +254,42 @@ export function OutputPanel() {
             </Button>
           ) : null}
         </div>
+        {validationError ? <p className="text-muted-foreground text-[10px] leading-snug">{validationError}</p> : null}
         {running ? (
           <div className="flex flex-col gap-1">
             {jobPercent !== null ? <Progress value={jobPercent} className="h-1.5" /> : null}
             <span className="text-muted-foreground text-[10px] tabular-nums">
-              {live && live.jobId === jobId ? `${live.stage} · frame ${live.frame}/${live.total}` : jobState}
-              {jobPercent !== null ? ` · ${jobPercent}%` : ""}
-              {live && live.jobId === jobId && live.etaSec > 0 ? ` · ${Math.ceil(live.etaSec)}s left` : ""}
+              {live && live.jobId === jobId
+                ? `${live.stage === "track" ? "Tracking subject" : "Rendering"} · ${jobPercent ?? 0}%${live.etaSec > 0 ? ` · ${Math.ceil(live.etaSec)}s left` : ""}`
+                : "Preparing…"}
             </span>
           </div>
         ) : null}
-        {jobVisible && jobState === "failed" && jobError ? <p className="text-destructive text-[10px]">{jobError}</p> : null}
-        {lastOutput && !running ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            className="justify-between"
-            onClick={() => void request("outputs:reveal", { path: lastOutput.path }).catch(() => undefined)}
-          >
-            <span className="truncate">Show last export</span>
-            <span className="text-muted-foreground shrink-0 text-[10px] tabular-nums">{Math.max(1, Math.round(lastOutput.bytes / 1048576))} MB</span>
-          </Button>
+        {jobState === "failed" && jobError ? <p className="text-destructive text-[10px] leading-snug">{jobError}</p> : null}
+        {output && !running ? (
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              className="min-w-0 flex-1 justify-between"
+              onClick={() => void request("outputs:open", { path: output.path }).catch((error: unknown) => toast.error(humanError(error)))}
+            >
+              <span className="truncate">Open export</span>
+              <span className="text-muted-foreground shrink-0 text-[10px] tabular-nums">
+                {Math.max(1, Math.round(output.bytes / 1048576))} MB
+              </span>
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="outline"
+              title="Show in folder"
+              aria-label="Show exported file in folder"
+              onClick={() => void request("outputs:reveal", { path: output.path }).catch((error: unknown) => toast.error(humanError(error)))}
+            >
+              <FolderOpen className="size-3.5" />
+            </Button>
+          </div>
         ) : null}
-      </div>
-      <div className="flex items-center gap-1.5">
-        <span className="text-muted-foreground min-w-0 flex-1 truncate text-[10px]" title={settings?.outputDir ?? undefined}>
-          {settings?.outputDir ?? "Default exports folder"}
-        </span>
-        <Button
-          size="xs"
-          variant="outline"
-          className="shrink-0"
-          onClick={() => {
-            void request("files:chooseDir", { kind: "output" })
-              .then((result) => {
-                if (!result.path) return;
-                return request("settings:update", { outputDir: result.path }).then((next) => setSettings(next));
-              })
-              .catch(() => undefined);
-          }}
-        >
-          Folder
-        </Button>
       </div>
     </div>
   );

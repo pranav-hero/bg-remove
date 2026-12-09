@@ -142,7 +142,7 @@ async function runProxy({ clipId, path, probe }: { clipId: string; path: string;
     notifyChanged();
     const duration = probe.durationSec || 1;
     const longEdge = Math.max(probe.width, probe.height) > 2048 ? 1280 : 1920;
-    await engineSupervisor.call(
+    const res = (await engineSupervisor.call(
       "media:proxy",
       {
         id: clipId,
@@ -157,9 +157,18 @@ async function runProxy({ clipId, path, probe }: { clipId: string; path: string;
         const outTime = Number(values.outTime ?? 0);
         notifyProgress(clipId, "proxy", Math.min(0.99, outTime / duration), false, null);
       },
-    );
+    )) as { output: string; encoder: string; frameCount?: number };
     if (!hasUsableProxy(clipId)) throw new Error("proxy encoder produced no output");
-    patchClip(clipId, { proxyState: "ready", proxyPath: target, proxyError: null });
+    const syncedProbe =
+      res.frameCount && res.frameCount > 0 && res.frameCount !== probe.frameCount
+        ? { ...probe, frameCount: res.frameCount, frameCountExact: true }
+        : undefined;
+    patchClip(clipId, {
+      proxyState: "ready",
+      proxyPath: target,
+      proxyError: null,
+      ...(syncedProbe ? { probe: syncedProbe } : {}),
+    });
     notifyProgress(clipId, "proxy", 1, true, null);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

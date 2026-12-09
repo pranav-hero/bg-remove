@@ -7,8 +7,6 @@ import type { EdgeParams, RefineSettings } from "@shared/refine-params";
 import type { Settings } from "@shared/settings";
 import { request } from "./ipc";
 
-export type RefinePreset = "clean" | "hair" | "soft";
-
 export interface ClipRefineEntry {
   refine: RefineSettings;
   background: BackgroundSource;
@@ -18,8 +16,11 @@ export interface RefinePreviewData {
   clipId: string;
   objectId: string;
   frame: number;
+  maskVersion: number;
+  refineKey: string;
   roi: { x: number; y: number; width: number; height: number };
   alpha: Float32Array;
+  rgb?: Uint8Array;
   spaceWidth?: number;
   spaceHeight?: number;
 }
@@ -35,17 +36,19 @@ interface RefineState {
   getForClip: (clipId: string | null) => ClipRefineEntry;
   updateRefine: (clipId: string, patch: Partial<RefineSettings>) => void;
   updateEdge: (clipId: string, patch: Partial<EdgeParams>) => void;
-  applyPreset: (clipId: string, preset: RefinePreset) => void;
   setBackground: (clipId: string, background: BackgroundSource) => void;
-  applyToAllClips: (clipIds: string[], sourceClipId: string) => void;
   setPreviewBusy: (busy: boolean) => void;
   bumpEpoch: () => number;
 }
 
 const DEFAULT_ENTRY: ClipRefineEntry = {
-  refine: DEFAULT_REFINE_SETTINGS,
+  refine: { ...DEFAULT_REFINE_SETTINGS, edge: { ...DEFAULT_EDGE_PARAMS, featherPx: 1 } },
   background: { kind: "transparent" },
 };
+
+export function refineKeyOf(refine: RefineSettings): string {
+  return JSON.stringify(refine);
+}
 
 export function refineFromQualityDefaults(quality: Settings["qualityDefaults"]): RefineSettings {
   return {
@@ -110,48 +113,19 @@ export const useRefineStore = create<RefineState>((set, get) => ({
     const current = get().byClip[clipId] ?? get().defaults;
     const nextRefine = { ...current.refine, ...patch };
     const byClip = { ...get().byClip, [clipId]: { ...current, refine: nextRefine } };
-    set({ byClip, defaults: { ...get().defaults, refine: nextRefine } });
+    set({ byClip, defaults: { ...get().defaults, refine: nextRefine }, preview: null });
     schedulePersist(byClip, qualityDefaultsOf(nextRefine));
   },
   updateEdge: (clipId, patch) => {
     const current = get().byClip[clipId] ?? get().defaults;
     const nextRefine = { ...current.refine, edge: { ...current.refine.edge, ...patch } };
     const byClip = { ...get().byClip, [clipId]: { ...current, refine: nextRefine } };
-    set({ byClip, defaults: { ...get().defaults, refine: nextRefine } });
-    schedulePersist(byClip, qualityDefaultsOf(nextRefine));
-  },
-  applyPreset: (clipId, preset) => {
-    const current = get().byClip[clipId] ?? get().defaults;
-    const nextEdge: EdgeParams =
-      preset === "clean"
-        ? { ...DEFAULT_EDGE_PARAMS, shrinkGrowPx: -1, featherPx: 0.5, clipBlack: 0.05, clipWhite: 0.95 }
-        : preset === "hair"
-          ? { ...DEFAULT_EDGE_PARAMS, featherPx: 1.5, smoothPx: 0.5 }
-          : { ...DEFAULT_EDGE_PARAMS, featherPx: 4, softness: 0.25, smoothPx: 1.5 };
-    const nextRefine: RefineSettings = {
-      ...current.refine,
-      hairDetail: preset === "hair" ? 0.85 : preset === "clean" ? 0.35 : 0.5,
-      edge: nextEdge,
-    };
-    const byClip = { ...get().byClip, [clipId]: { ...current, refine: nextRefine } };
-    set({ byClip, defaults: { ...get().defaults, refine: nextRefine } });
+    set({ byClip, defaults: { ...get().defaults, refine: nextRefine }, preview: null });
     schedulePersist(byClip, qualityDefaultsOf(nextRefine));
   },
   setBackground: (clipId, background) => {
     const current = get().byClip[clipId] ?? get().defaults;
     const byClip = { ...get().byClip, [clipId]: { ...current, background } };
-    set({ byClip });
-    schedulePersist(byClip, null);
-  },
-  applyToAllClips: (clipIds, sourceClipId) => {
-    const source = get().byClip[sourceClipId] ?? get().defaults;
-    const byClip = { ...get().byClip };
-    for (const id of clipIds) {
-      byClip[id] = {
-        refine: { ...source.refine, edge: { ...source.refine.edge } },
-        background: { ...source.background },
-      };
-    }
     set({ byClip });
     schedulePersist(byClip, null);
   },

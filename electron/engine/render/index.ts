@@ -9,6 +9,7 @@ import type { RefineSettings } from "../../../shared/refine-params";
 import { muxAudioIntoVideo } from "../encode-audio";
 import { verifySequenceOutput } from "../encode-formats";
 import { verifyProresOutput } from "../encode-prores";
+import { verifyWebmOutput } from "../encode-webm";
 import { probeCapabilities, resolveBinaries } from "../ffmpeg";
 import type { Binaries } from "../ffmpeg";
 import { streamFullResFrames } from "../frames";
@@ -47,7 +48,7 @@ interface RenderParams {
   audioOffsetSec?: number;
 }
 
-const videoFormats = new Set<OutputFormat>(["prores4444", "prores4444xq", "matte-mov", "prores422hq", "h264", "h265"]);
+const videoFormats = new Set<OutputFormat>(["prores4444", "prores4444xq", "matte-mov", "prores422hq", "h264", "h265", "webm"]);
 const sequenceFormats = new Set<OutputFormat>(["png16", "tiff16", "exr16", "matte-seq"]);
 
 function isSequence(format: OutputFormat): boolean {
@@ -248,6 +249,12 @@ export function registerRenderMethods(methods: MethodMap, getInit: () => EngineI
         width: options.width,
         height: options.height,
         timecode: options.timecode ?? null,
+      });
+    } else if (options.outputFormat === "webm") {
+      await verifyWebmOutput(bins, options.outputPath, {
+        frameCount: total,
+        width: options.width,
+        height: options.height,
       });
     } else if (isSequence(options.outputFormat)) {
       await verifySequenceOutput(bins, options.outputPath, sequenceExtension(options.outputFormat), {

@@ -11,12 +11,13 @@ export interface PreviewMask {
 export interface RefinedPreview {
   roi: { x: number; y: number; width: number; height: number };
   alpha: Float32Array;
+  rgb?: Uint8Array;
   spaceWidth?: number;
   spaceHeight?: number;
 }
 
 export interface PreviewInput {
-  mode: Exclude<DisplayMode, "source">;
+  mode: DisplayMode;
   canvas: HTMLCanvasElement;
   video: HTMLVideoElement;
   container: HTMLDivElement;
@@ -38,6 +39,7 @@ interface CanvasSurface {
 let alphaSurface: CanvasSurface | null = null;
 let maskSurface: (CanvasSurface & { image: ImageData }) | null = null;
 let refinedSurface: (CanvasSurface & { image: ImageData }) | null = null;
+let refinedRgbSurface: (CanvasSurface & { image: ImageData }) | null = null;
 let frameSurface: CanvasSurface | null = null;
 
 function ensureSurface(current: CanvasSurface | null, width: number, height: number): CanvasSurface | null {
@@ -74,18 +76,19 @@ function ensureImageSurface(
   return { canvas, context, image };
 }
 
-function paintRefined(
-  context: CanvasRenderingContext2D,
+function buildRefinedAlphaSurface(
   refined: RefinedPreview,
   sourceWidth: number,
   sourceHeight: number,
-  alphaWidth: number,
-  alphaHeight: number,
-): void {
+): HTMLCanvasElement | null {
   const { roi, alpha } = refined;
-  if (roi.width <= 0 || roi.height <= 0 || alpha.length < roi.width * roi.height) return;
+  if (roi.width <= 0 || roi.height <= 0 || alpha.length < roi.width * roi.height) return null;
+  const sw = Math.max(1, refined.spaceWidth ?? sourceWidth);
+  const sh = Math.max(1, refined.spaceHeight ?? sourceHeight);
+  alphaSurface = ensureSurface(alphaSurface, sw, sh);
+  if (!alphaSurface) return null;
   refinedSurface = ensureImageSurface(refinedSurface, roi.width, roi.height);
-  if (!refinedSurface) return;
+  if (!refinedSurface) return null;
   const data = refinedSurface.image.data;
   const count = roi.width * roi.height;
   for (let index = 0; index < count; index += 1) {
@@ -98,17 +101,9 @@ function paintRefined(
     data[pixel + 3] = value;
   }
   refinedSurface.context.putImageData(refinedSurface.image, 0, 0);
-  const sw = refined.spaceWidth ?? sourceWidth;
-  const sh = refined.spaceHeight ?? sourceHeight;
-  const dx = (roi.x / Math.max(1, sw)) * alphaWidth;
-  const dy = (roi.y / Math.max(1, sh)) * alphaHeight;
-  const dw = (roi.width / Math.max(1, sw)) * alphaWidth;
-  const dh = (roi.height / Math.max(1, sh)) * alphaHeight;
-  context.save();
-  context.imageSmoothingEnabled = true;
-  context.clearRect(dx, dy, dw, dh);
-  context.drawImage(refinedSurface.canvas, 0, 0, roi.width, roi.height, dx, dy, dw, dh);
-  context.restore();
+  alphaSurface.context.clearRect(0, 0, sw, sh);
+  alphaSurface.context.drawImage(refinedSurface.canvas, 0, 0, roi.width, roi.height, roi.x, roi.y, roi.width, roi.height);
+  return alphaSurface.canvas;
 }
 
 function buildAlpha(
@@ -116,14 +111,16 @@ function buildAlpha(
   sourceHeight: number,
   masks: PreviewMask[],
   refined: RefinedPreview | null,
-): HTMLCanvasElement | null {
-  const width = 512;
-  const height = Math.max(1, Math.round((512 * sourceHeight) / Math.max(1, sourceWidth)));
-  alphaSurface = ensureSurface(alphaSurface, width, height);
+): { canvas: HTMLCanvasElement; isFullFrame: boolean } | null {
+  if (refined && masks.length > 0) {
+    const canvas = buildRefinedAlphaSurface(refined, sourceWidth, sourceHeight);
+    if (canvas) return { canvas, isFullFrame: true };
+  }
+  const size = 512;
+  alphaSurface = ensureSurface(alphaSurface, size, size);
   if (!alphaSurface) return null;
   const { canvas: alpha, context } = alphaSurface;
-  context.clearRect(0, 0, width, height);
-  const box = letterboxRect(sourceWidth, sourceHeight, 512);
+  context.clearRect(0, 0, size, size);
   for (const item of masks) {
     const mw = item.candidate.width;
     const mh = item.candidate.height;
@@ -141,21 +138,9 @@ function buildAlpha(
       data[pixel + 3] = value;
     }
     maskSurface.context.putImageData(maskSurface.image, 0, 0);
-    const scale = mw / 512;
-    context.drawImage(
-      maskSurface.canvas,
-      box.x * scale,
-      box.y * scale,
-      box.width * scale,
-      box.height * scale,
-      0,
-      0,
-      width,
-      height,
-    );
+    context.drawImage(maskSurface.canvas, 0, 0, mw, mh, 0, 0, size, size);
   }
-  if (refined) paintRefined(context, refined, sourceWidth, sourceHeight, width, height);
-  return alpha;
+  return { canvas: alpha, isFullFrame: false };
 }
 
 function paintChecker(context: CanvasRenderingContext2D, width: number, height: number): void {
@@ -168,6 +153,41 @@ function paintChecker(context: CanvasRenderingContext2D, width: number, height: 
       if (((x / size) | 0) % 2 === ((y / size) | 0) % 2) context.fillRect(x, y, size, size);
     }
   }
+}
+
+function paintRefinedRgb(
+  context: CanvasRenderingContext2D,
+  refined: RefinedPreview,
+  sourceWidth: number,
+  sourceHeight: number,
+  targetWidth: number,
+  targetHeight: number,
+): void {
+  const { roi, rgb } = refined;
+  if (!rgb || roi.width <= 0 || roi.height <= 0 || rgb.length < roi.width * roi.height * 3) return;
+  refinedRgbSurface = ensureImageSurface(refinedRgbSurface, roi.width, roi.height);
+  if (!refinedRgbSurface) return;
+  const data = refinedRgbSurface.image.data;
+  const count = roi.width * roi.height;
+  for (let i = 0; i < count; i += 1) {
+    const src = i * 3;
+    const dst = i * 4;
+    data[dst] = rgb[src] ?? 0;
+    data[dst + 1] = rgb[src + 1] ?? 0;
+    data[dst + 2] = rgb[src + 2] ?? 0;
+    data[dst + 3] = 255;
+  }
+  refinedRgbSurface.context.putImageData(refinedRgbSurface.image, 0, 0);
+  const sw = refined.spaceWidth ?? sourceWidth;
+  const sh = refined.spaceHeight ?? sourceHeight;
+  const dx = (roi.x / Math.max(1, sw)) * targetWidth;
+  const dy = (roi.y / Math.max(1, sh)) * targetHeight;
+  const dw = (roi.width / Math.max(1, sw)) * targetWidth;
+  const dh = (roi.height / Math.max(1, sh)) * targetHeight;
+  context.save();
+  context.imageSmoothingEnabled = true;
+  context.drawImage(refinedRgbSurface.canvas, 0, 0, roi.width, roi.height, dx, dy, dw, dh);
+  context.restore();
 }
 
 export function paintPreview(input: PreviewInput): void {
@@ -194,31 +214,31 @@ export function paintPreview(input: PreviewInput): void {
   const context = canvas.getContext("2d");
   if (!context) return;
 
-  if (mode === "mask") {
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    context.clearRect(0, 0, drawWidth, drawHeight);
-    return;
-  }
-
-  if (video.readyState < 2) return;
+  if (mode === "source" || video.readyState < 2) return;
 
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, drawWidth, drawHeight);
 
-  const alpha = buildAlpha(sourceWidth, sourceHeight, input.masks, input.refined);
+  const built = buildAlpha(sourceWidth, sourceHeight, input.masks, input.refined);
   frameSurface = ensureSurface(frameSurface, targetW, targetH);
-  if (!frameSurface || !alpha) return;
+  if (!frameSurface || !built) return;
   const frameContext = frameSurface.context;
   frameContext.clearRect(0, 0, targetW, targetH);
   frameContext.globalCompositeOperation = "source-over";
   frameContext.drawImage(video, 0, 0, targetW, targetH);
+  if (input.refined?.rgb && input.masks.length > 0) {
+    paintRefinedRgb(frameContext, input.refined, sourceWidth, sourceHeight, targetW, targetH);
+  }
   frameContext.globalCompositeOperation = "destination-in";
-  frameContext.drawImage(alpha, 0, 0, targetW, targetH);
+  if (built.isFullFrame) {
+    frameContext.drawImage(built.canvas, 0, 0, built.canvas.width, built.canvas.height, 0, 0, targetW, targetH);
+  } else {
+    const box = letterboxRect(sourceWidth, sourceHeight, 512);
+    frameContext.drawImage(built.canvas, box.x, box.y, box.width, box.height, 0, 0, targetW, targetH);
+  }
   frameContext.globalCompositeOperation = "source-over";
 
-  if (mode === "cutout") {
-    paintChecker(context, drawWidth, drawHeight);
-  } else if (input.background.kind === "solid") {
+  if (input.background.kind === "solid") {
     context.fillStyle = input.background.hex;
     context.fillRect(0, 0, drawWidth, drawHeight);
   } else {

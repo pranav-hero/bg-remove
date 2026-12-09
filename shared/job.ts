@@ -25,7 +25,7 @@ export interface JobRecord {
   finished: string | null;
 }
 
-export type OutputKind = "prores4444" | "png" | "tiff" | "exr" | "matte" | "composite" | "h264";
+export type OutputKind = "prores4444" | "png" | "tiff" | "exr" | "matte" | "composite" | "h264" | "webm";
 
 export interface OutputRecord {
   id: string;

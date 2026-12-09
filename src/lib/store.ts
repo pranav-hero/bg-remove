@@ -7,7 +7,7 @@ import type { Settings } from "@shared/settings";
 import type { EventPayloads } from "@shared/ipc-contracts";
 import { request } from "./ipc";
 
-export type DisplayMode = "source" | "mask" | "matte" | "cutout" | "composite";
+export type DisplayMode = "source" | "cutout";
 export type EngineStatus = "stopped" | "starting" | "running" | "failed";
 
 export interface ClipProgress {
@@ -69,7 +69,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     mode: "source",
     fit: true,
   },
-  setClips: (clips) => set({ clips }),
+  setClips: (clips) => {
+    const currentId = get().selectedId;
+    const selected = currentId ? clips.find((entry) => entry.id === currentId) : null;
+    const nextCount = selected?.probe?.frameCount ?? 0;
+    const viewer = get().viewer;
+    if (selected && nextCount > 0 && nextCount !== viewer.frameCount) {
+      const clampedFrame = Math.min(viewer.frame, Math.max(0, nextCount - 1));
+      set({
+        clips,
+        viewer: {
+          ...viewer,
+          frame: clampedFrame,
+          frameCount: nextCount,
+          inPoint: 0,
+          outPoint: Math.max(0, nextCount - 1),
+        },
+      });
+      return;
+    }
+    set({ clips });
+  },
   setSelected: (id) => {
     const clip = get().clips.find((entry) => entry.id === id);
     const frameCount = clip?.probe?.frameCount ?? 0;
@@ -82,6 +102,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         inPoint: 0,
         outPoint: Math.max(0, frameCount - 1),
         playing: false,
+        mode: "source",
         zoom: 1,
         panX: 0,
         panY: 0,
@@ -98,7 +119,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshClips: async () => {
     const result = await request("clips:list", {});
     const clips = result.clips as unknown as ClipSummary[];
-    set({ clips });
+    get().setClips(clips);
     const current = get().selectedId;
     if (!current || !clips.some((clip) => clip.id === current)) {
       const fallback = get().settings?.lastClipId ?? clips[0]?.id ?? null;

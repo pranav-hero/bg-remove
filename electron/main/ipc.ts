@@ -1,24 +1,23 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import { AppError } from "../../shared/app-error";
 import { contracts } from "../../shared/ipc-contracts";
 import type { SettingsPatch } from "../../shared/settings";
+import { registerFileAndAppRoutes } from "./ipc-files";
 import { IpcRouter } from "./ipc-router";
 import { assertTrustedSender } from "./security";
+import { purgeObjectMasks } from "./services/cache-manager";
+import { getClip, patchClip } from "./services/clip-repository";
+import { importPaths, listClips, removeClip, retryProxy } from "./services/clips";
 import { engineSupervisor } from "./services/engine-supervisor";
 import { broadcastEvent } from "./services/events";
-import { getSettings, onSettingsChanged, updateSettings } from "./services/settings";
-import { importPaths, listClips, removeClip, retryProxy } from "./services/clips";
-import { getMediaBase } from "./services/media-server";
-import { getClip } from "./services/clip-repository";
-import { listClipObjects, saveClipObjects } from "./services/object-repository";
-import { maskSignature, promptsByFrame } from "./services/object-prompts";
-import type { StoredObject } from "./services/object-repository";
 import { registerJobRoutes, startJobRuntime } from "./services/job-service";
-import { clearCacheScope, measureTotalCache, purgeObjectMasks } from "./services/cache-manager";
-import type { CacheScope } from "./services/cache-manager";
+import { getMediaBase } from "./services/media-server";
+import { maskSignature, promptsByFrame } from "./services/object-prompts";
+import { listClipObjects, saveClipObjects } from "./services/object-repository";
+import type { StoredObject } from "./services/object-repository";
 import { getPaths } from "./services/paths";
-import { dialog, shell } from "electron";
+import { getSettings, onSettingsChanged, updateSettings } from "./services/settings";
 
 const router = new IpcRouter();
 
@@ -40,7 +39,9 @@ router.register("app:ping", contracts["app:ping"].input, contracts["app:ping"].o
 
 router.register("settings:get", contracts["settings:get"].input, contracts["settings:get"].output, () => getSettings());
 
-router.register("settings:update", contracts["settings:update"].input, contracts["settings:update"].output, (input: SettingsPatch) => updateSettings(input));
+router.register("settings:update", contracts["settings:update"].input, contracts["settings:update"].output, (input: SettingsPatch) =>
+  updateSettings(input),
+);
 
 router.register("engine:start", contracts["engine:start"].input, contracts["engine:start"].output, async () => {
   await engineSupervisor.ensureStarted();
@@ -188,6 +189,8 @@ router.register(
         broadcastEvent("engine:event", { method: "track:progress", params: { clipId: input.clipId, objectId: input.objectId, ...values } });
       },
     )) as { frames: number };
+    patchClip(input.clipId, { status: "tracked" });
+    broadcastEvent("clips:changed", {});
     return { frames: res.frames };
   },
 );
@@ -213,56 +216,7 @@ router.register(
   },
 );
 
-router.register("outputs:reveal", contracts["outputs:reveal"].input, contracts["outputs:reveal"].output, (input: { path: string }) => {
-  shell.showItemInFolder(input.path);
-  return { revealed: true };
-});
-
-router.register("files:chooseDir", contracts["files:chooseDir"].input, contracts["files:chooseDir"].output, async (_input, event) => {
-  const window = BrowserWindow.fromWebContents(event.sender);
-  const options: Electron.OpenDialogOptions = { title: "Choose folder", properties: ["openDirectory", "createDirectory"] };
-  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
-  return { path: result.canceled ? null : (result.filePaths[0] ?? null) };
-});
-
-router.register("cache:stats", contracts["cache:stats"].input, contracts["cache:stats"].output, () =>
-  measureTotalCache(getPaths().cache),
-);
-
-router.register(
-  "cache:clear",
-  contracts["cache:clear"].input,
-  contracts["cache:clear"].output,
-  (input: { scope: CacheScope }) => {
-    clearCacheScope(getPaths().cache, input.scope);
-    broadcastEvent("clips:changed", {});
-    return { cleared: true };
-  },
-);
-
-router.register("app:openLogs", contracts["app:openLogs"].input, contracts["app:openLogs"].output, () => {
-  void shell.openPath(getPaths().logs);
-  return { opened: true };
-});
-
-router.register("app:diagnostics", contracts["app:diagnostics"].input, contracts["app:diagnostics"].output, () => {
-  const report = JSON.stringify(
-    {
-      app: app.getName(),
-      version: app.getVersion(),
-      electron: process.versions.electron ?? "",
-      chrome: process.versions.chrome ?? "",
-      node: process.versions.node,
-      platform: process.platform,
-      arch: process.arch,
-      engineStatus: engineSupervisor.getStatus(),
-      resourceMode: getSettings().resourceMode,
-    },
-    null,
-    2,
-  );
-  return { report };
-});
+registerFileAndAppRoutes(router);
 
 let unsubscribeSettings: (() => void) | null = null;
 

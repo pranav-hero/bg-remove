@@ -45,4 +45,29 @@ describe("services", () => {
     const files = readdirSync(join(root, "logs"));
     expect(files.some((name) => name === "main.log.1")).toBe(true);
   });
+
+  it("preserves explicit outputPath in readRenderParams", async () => {
+    const { readRenderParams } = await import("../../electron/main/services/render-jobs");
+    const chosen = join(root, "custom", "result.webm");
+    const params = readRenderParams({
+      clipId: "clip-1",
+      objectIds: ["obj-1"],
+      format: "webm",
+      outputPath: chosen,
+    });
+    expect(params.outputPath).toBe(chosen);
+  });
+
+  it("validates ProRes 4444, PNG16, ProRes 422 HQ, and H.264 formats accurately", async () => {
+    const { isSequenceFormat, readRenderParams } = await import("../../electron/main/services/render-jobs");
+    expect(isSequenceFormat("png16")).toBe(true);
+    expect(isSequenceFormat("prores4444")).toBe(false);
+    expect(isSequenceFormat("webm")).toBe(false);
+    expect(isSequenceFormat("h264")).toBe(false);
+    for (const fmt of ["prores4444", "webm", "png16", "h264", "prores422hq"] as const) {
+      const parsed = readRenderParams({ clipId: "c1", objectIds: ["o1"], format: fmt });
+      expect(parsed.format).toBe(fmt);
+    }
+    expect(() => readRenderParams({ clipId: "c1", objectIds: ["o1"], format: "invalid" })).toThrow();
+  });
 });

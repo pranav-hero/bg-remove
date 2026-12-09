@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { AppError } from "../../../shared/app-error";
+import { modelToSource } from "../../../shared/geometry";
 import type { BrushStroke, PromptBox, PromptPoint } from "../../../shared/selection";
 import type { InferenceManager } from "../infer/manager";
 import type { ResourceMode, TensorData } from "../infer/types";
@@ -97,7 +98,7 @@ export class VideoTracker {
   private async conditionFeatures(modelId: string, emb: FrameEmbeddings, bank: MemoryEntry[], currentFrame: number): Promise<TensorData> {
     this.memBuf.fill(0);
     this.posBuf.fill(0);
-    const recent = bank.slice(-7);
+    const recent = bank.length <= 7 ? bank : [bank[0]!, ...bank.slice(-6)];
     for (let i = 0; i < recent.length; i += 1) {
       const entry = recent[i]!;
       this.memBuf.set(entry.tokens, i * 1024 * 64);
@@ -248,7 +249,7 @@ export class VideoTracker {
         objectPointer = new Float32Array((mdOut.object_pointer?.data as Float32Array | undefined) ?? []);
       } else {
         const existing = this.maskStore.read(options.clipId, options.objectId, frame);
-        if (existing) {
+        if (existing && existing.state !== "stale") {
           const rebuilt = new Float32Array(512 * 512);
           const scaleX = existing.width / 512;
           const scaleY = existing.height / 512;
@@ -263,8 +264,42 @@ export class VideoTracker {
           if (prompt?.strokes && prompt.strokes.length > 0) {
             applyStrokesToLogits(rebuilt, 512, 512, prompt.strokes, options.sourceWidth, options.sourceHeight, 512);
           }
-          const mem = await this.encodeMemory(modelId, embRes.embeddings, rebuilt, new Float32Array([6]), true);
-          bank.push({ frame, tokens: mem.tokens, pos: mem.pos, pointer: new Float32Array(256), prompted: true });
+          const seedBox = computeMaskBbox(existing.mask, existing.width, existing.height);
+          let pointer: Float32Array = new Float32Array(256);
+          let scoreLogits: Float32Array = new Float32Array([6]);
+          if (seedBox.width > 0 && seedBox.height > 0) {
+            const scaleToModelX = 512 / existing.width;
+            const scaleToModelY = 512 / existing.height;
+            const tl = modelToSource(
+              seedBox.x * scaleToModelX,
+              seedBox.y * scaleToModelY,
+              options.sourceWidth,
+              options.sourceHeight,
+              512,
+            );
+            const br = modelToSource(
+              (seedBox.x + seedBox.width) * scaleToModelX,
+              (seedBox.y + seedBox.height) * scaleToModelY,
+              options.sourceWidth,
+              options.sourceHeight,
+              512,
+            );
+            const decodedSeed = await this.decoder.decodeFromEmbeddings(embRes.embeddings, {
+              points: [],
+              box: {
+                x1: Math.max(0, tl.x),
+                y1: Math.max(0, tl.y),
+                x2: Math.min(options.sourceWidth, br.x),
+                y2: Math.min(options.sourceHeight, br.y),
+              },
+              sourceWidth: options.sourceWidth,
+              sourceHeight: options.sourceHeight,
+            });
+            pointer = decodedSeed.objectPointer;
+            scoreLogits = decodedSeed.objectScoreLogits;
+          }
+          const mem = await this.encodeMemory(modelId, embRes.embeddings, rebuilt, scoreLogits, true);
+          bank.push({ frame, tokens: mem.tokens, pos: mem.pos, pointer, prompted: true });
           inferMsTotal += ((embRes as { encodeMs?: number }).encodeMs ?? 0) + (performance.now() - tInfer0);
           completed += 1;
           const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
